@@ -976,6 +976,7 @@ def submit_invoice(invoice=None, data=None):
                 if attempt >= max_deadlock_retries:
                     raise
                 time.sleep(0.1 * (attempt + 1))
+                _assert_not_stale(doctype, invoice_doc.name, client_modified)
                 reloaded = _get_editable_invoice(doctype, invoice_doc.name)
                 if reloaded is None:
                     raise
@@ -1571,57 +1572,10 @@ def delete_invoice(invoice):
 
 @frappe.whitelist()
 def cleanup_old_drafts(pos_profile=None, max_age_hours=24):
-    """
-    Clean up old draft invoices to prevent stock reservation issues.
-    Deletes drafts older than max_age_hours (default 24 hours).
-    """
-    from datetime import datetime, timedelta
-
-    if is_server_side_draft_enabled(pos_profile):
-        return {
-            "deleted": 0,
-            "message": "Skipped: server side draft invoices are enabled for this profile",
-        }
-
-    doctype = "Sales Invoice"
-    cutoff_time = datetime.now() - timedelta(hours=int(max_age_hours))
-
-    filters = {
-        "docstatus": 0,  # Draft only
-        "modified": ["<", cutoff_time.strftime("%Y-%m-%d %H:%M:%S")],
-    }
-
-    # Optionally filter by POS profile
-    if pos_profile:
-        filters["pos_profile"] = pos_profile
-
-    # Get old drafts
-    old_drafts = frappe.get_all(
-        doctype,
-        filters=filters,
-        fields=["name", "modified"],
-        limit_page_length=100,  # Safety limit
-    )
-
-    deleted_count = 0
-    for draft in old_drafts:
-        try:
-            frappe.delete_doc(
-                doctype, draft["name"], force=True, ignore_permissions=True
-            )
-            deleted_count += 1
-        except Exception as e:
-            frappe.log_error(
-                f"Failed to delete draft {draft['name']}: {str(e)}",
-                "Draft Cleanup Error",
-            )
-
-    if deleted_count > 0:
-        frappe.db.commit()
-
+    """Preserved as a no-op so failed or held drafts are never auto-deleted."""
     return {
-        "deleted": deleted_count,
-        "message": f"Cleaned up {deleted_count} old draft invoices",
+        "deleted": 0,
+        "message": "Disabled: draft invoices are preserved",
     }
 
 

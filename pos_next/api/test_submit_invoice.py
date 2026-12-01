@@ -279,6 +279,43 @@ class TestSubmitInvoiceSafety(unittest.TestCase):
         retry_doc.submit.assert_called_once()
         self.assertEqual(result["name"], "SINV-26-09999")
 
+    def test_deadlock_retry_checks_stale_before_overwriting(self):
+        first_doc = _FakeInvoiceDoc(name="SINV-26-09998")
+        first_doc.submit.side_effect = frappe.QueryDeadlockError("deadlock")
+
+        edit_lock_mod = types.ModuleType("pos_next.api.edit_lock")
+        edit_lock_mod.guard = MagicMock()
+        edit_lock_mod.release = MagicMock()
+
+        with patch.dict(sys.modules, {"pos_next.api.edit_lock": edit_lock_mod}), \
+             patch.object(
+                 invoices_api,
+                 "_assert_not_stale",
+                 side_effect=[None, frappe.TimestampMismatchError("changed elsewhere")],
+             ) as mock_stale, \
+             patch.object(invoices_api, "_get_editable_invoice", return_value=first_doc) as mock_get_editable, \
+             patch.object(invoices_api, "_validate_stock_on_invoice"), \
+             patch.object(invoices_api.time, "sleep"):
+            with self.assertRaises(frappe.TimestampMismatchError):
+                invoices_api.submit_invoice(
+                    invoice=json.dumps({
+                        "name": "SINV-26-09998",
+                        "pos_profile": "Main POS",
+                        "modified": "2026-12-01 10:00:00",
+                    }),
+                    data=json.dumps({}),
+                )
+
+        self.assertEqual(mock_stale.call_count, 2)
+        self.assertEqual(mock_get_editable.call_count, 1)
+        frappe.db.rollback.assert_called_once()
+        frappe.delete_doc.assert_not_called()
+
+    def test_cleanup_old_drafts_preserves_drafts_when_server_drafts_off(self):
+        result = invoices_api.cleanup_old_drafts(pos_profile="Main POS", max_age_hours=1)
+        self.assertEqual(result["deleted"], 0)
+        frappe.delete_doc.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
