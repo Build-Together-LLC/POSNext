@@ -119,11 +119,6 @@ export function useInvoice() {
 		auto: false,
 	})
 
-	const cleanupDraftsResource = createResource({
-		url: "pos_next.api.invoices.cleanup_old_drafts",
-		auto: false,
-	})
-
 	// ========================================================================
 	// COMPUTED TOTALS - IMPORTANT: Subtotal uses price_list_rate (original price)
 	// ========================================================================
@@ -933,7 +928,8 @@ export function useInvoice() {
 			}
 
 			// Keeps the cart current for a retry after a submit that fails on stock.
-			trackSavedInvoice(invoiceDoc)
+			heldInvoiceName.value = invoiceDoc.name
+			heldInvoiceModified.value = invoiceDoc.modified || null
 
 			const submitData = {
 				change_amount:
@@ -1104,20 +1100,6 @@ export function useInvoice() {
 
 		// Set default customer from POS Profile if available
 		setDefaultCustomer()
-
-		// Cleanup old draft invoices (older than 1 hour) in background
-		// Skip if offline to avoid network errors
-		if (!isOffline()) {
-			try {
-				await cleanupDraftsResource.submit({
-					pos_profile: posProfile.value,
-					max_age_hours: 1,
-				})
-			} catch (error) {
-				// Silent fail - don't block cart clearing
-				console.warn("Failed to cleanup old drafts:", error)
-			}
-		}
 	}
 
 	async function loadTaxRules(profileName, posSettings = null) {
