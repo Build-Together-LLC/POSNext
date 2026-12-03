@@ -955,8 +955,15 @@ export async function markDraftPrinted(draft) {
 				draft_id: draftId,
 			});
 			serverResult = res?.message ?? res;
+			if (!serverResult || serverResult.success === false) {
+				return {
+					success: false,
+					error: serverResult?.error || "Failed to mark draft as printed on server",
+				};
+			}
 		} catch (error) {
 			log.warn("Failed to mark draft as printed on server:", error);
+			return { success: false, error: error?.message || error };
 		}
 	}
 

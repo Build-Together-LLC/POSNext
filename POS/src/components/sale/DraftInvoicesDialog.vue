@@ -220,7 +220,7 @@ import { usePOSShiftStore } from "@/stores/posShift"
 import { Button, Dialog, Input } from "frappe-ui"
 import { computed, onMounted, ref, watch } from "vue"
 
-const { showError, showLocked } = useToast()
+const { showError, showLocked, showWarning } = useToast()
 const shiftStore = usePOSShiftStore()
 // Reading through the store keeps this dialog agnostic of where drafts live -
 // IndexedDB or server-side Sales Invoice drafts. It lists both.
@@ -343,8 +343,10 @@ async function handlePrintDraft(draft) {
 			if (markResult && markResult.success) {
 				draft.is_draft_printed = "Yes"
 				draft.draft_print_count = markResult.draft_print_count || (draft.draft_print_count || 0) + 1
+				emit("drafts-updated")
+			} else {
+				showWarning(__("Draft printed, but failed to update printed status on server."))
 			}
-			emit("drafts-updated")
 		}
 	} catch (error) {
 		console.error("Error printing draft:", error)

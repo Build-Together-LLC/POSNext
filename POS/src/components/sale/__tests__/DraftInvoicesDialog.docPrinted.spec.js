@@ -5,6 +5,7 @@ import { createTestingPinia } from "@pinia/testing"
 const showError = vi.fn()
 const showSuccess = vi.fn()
 const showLocked = vi.fn()
+const showWarning = vi.fn()
 const mockCanDeleteInvoice = vi.fn().mockResolvedValue(true)
 const mockPrintDraftReceipt = vi.fn().mockResolvedValue(true)
 const mockMarkDraftPrinted = vi.fn().mockImplementation((draft) => {
@@ -65,7 +66,7 @@ vi.mock("@/composables/useToast", () => ({
 		showError,
 		showSuccess,
 		showLocked,
-		showWarning: vi.fn(),
+		showWarning,
 	}),
 }))
 
@@ -192,5 +193,38 @@ describe("DraftInvoicesDialog - Is Draft Printed and Count", () => {
 		expect(wrapper.text()).toContain("Is Draft Printed: Yes")
 		expect(wrapper.text()).toContain("1")
 		expect(wrapper.emitted("drafts-updated")).toBeDefined()
+	})
+
+	it("keeps draft unprinted and shows warning when markDraftPrinted fails", async () => {
+		mockMarkDraftPrinted.mockResolvedValueOnce({
+			success: false,
+			error: "Permission denied",
+		})
+		const draft = {
+			draft_id: "DRAFT-004",
+			server_draft: true,
+			invoice_name: "DRAFT-004",
+			customer: "Dave",
+			created_at: "2026-11-27T13:00:00Z",
+			items: [{ item_name: "Item D", quantity: 1, rate: 50 }],
+			is_draft_printed: "No",
+			draft_print_count: 0,
+		}
+
+		const wrapper = mountDialog([draft])
+		await flushPromises()
+
+		const printBtn = wrapper.find('button[title="Print draft"]')
+		await printBtn.trigger("click")
+		await flushPromises()
+
+		expect(mockPrintDraftReceipt).toHaveBeenCalled()
+		expect(mockMarkDraftPrinted).toHaveBeenCalledWith(draft)
+		expect(draft.is_draft_printed).toBe("No")
+		expect(draft.draft_print_count).toBe(0)
+		expect(wrapper.text()).toContain("Is Draft Printed: No")
+		expect(showWarning).toHaveBeenCalledWith(
+			"Draft printed, but failed to update printed status on server.",
+		)
 	})
 })

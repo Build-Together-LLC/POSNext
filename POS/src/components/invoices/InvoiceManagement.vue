@@ -889,7 +889,7 @@ import { call } from "@/utils/apiWrapper"
 import { Button } from "frappe-ui"
 import { computed, onMounted, ref, watch } from "vue"
 
-const { showSuccess, showError, showLocked } = useToast()
+const { showSuccess, showError, showLocked, showWarning } = useToast()
 const { formatDate, formatDateTime, formatTime } = useFormatters()
 const { canDeleteInvoice } = usePOSPermissions()
 const draftsStore = usePOSDraftsStore()
@@ -1562,8 +1562,10 @@ async function handlePrintDraftFromManagement(draft) {
 			if (markResult && markResult.success) {
 				draft.is_draft_printed = "Yes"
 				draft.draft_print_count = markResult.draft_print_count || (draft.draft_print_count || 0) + 1
+				emit("refresh-history")
+			} else {
+				showWarning(__("Draft printed, but failed to update printed status on server."))
 			}
-			emit("refresh-history")
 		}
 	} catch (error) {
 		console.error("Error printing draft from management:", error)

@@ -98,4 +98,38 @@ describe("printInvoice - Is Doc Printed handling", () => {
 		expect(localDraft.is_draft_printed).toBe("Yes")
 		expect(localDraft.draft_print_count).toBe(1)
 	})
+
+	it("returns failure and does not mark server draft as printed when server call rejects", async () => {
+		mockCall.mockRejectedValue(new Error("Network error"))
+		const draft = {
+			draft_id: "DRAFT-0002",
+			server_draft: true,
+			invoice_name: "DRAFT-0002",
+			is_draft_printed: "No",
+			draft_print_count: 0,
+		}
+
+		const res = await markDraftPrinted(draft)
+		expect(res.success).toBe(false)
+		expect(res.error).toBe("Network error")
+		expect(draft.is_draft_printed).toBe("No")
+		expect(draft.draft_print_count).toBe(0)
+	})
+
+	it("returns failure and does not mark server draft as printed when server returns success: false", async () => {
+		mockCall.mockResolvedValue({ success: false, error: "Permission denied" })
+		const draft = {
+			draft_id: "DRAFT-0003",
+			server_draft: true,
+			invoice_name: "DRAFT-0003",
+			is_draft_printed: "No",
+			draft_print_count: 0,
+		}
+
+		const res = await markDraftPrinted(draft)
+		expect(res.success).toBe(false)
+		expect(res.error).toBe("Permission denied")
+		expect(draft.is_draft_printed).toBe("No")
+		expect(draft.draft_print_count).toBe(0)
+	})
 })

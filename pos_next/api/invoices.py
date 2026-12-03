@@ -1065,15 +1065,18 @@ def mark_draft_printed(draft_id=None, invoice_name=None):
 	"""
 	name = invoice_name or draft_id
 	if not name:
-		return {"success": True, "is_draft_printed": "Yes", "draft_print_count": 1}
+		frappe.throw(_("Invoice name is required"))
 
 	doctype = "Sales Invoice"
 	if not frappe.db.exists(doctype, name):
-		return {"success": True, "name": name, "is_draft_printed": "Yes", "draft_print_count": 1}
+		frappe.throw(_("Invoice {0} does not exist").format(name))
+
+	if not frappe.has_permission(doctype, "write", name):
+		frappe.throw(_("You don't have permission to update this invoice"))
 
 	docstatus = frappe.db.get_value(doctype, name, "docstatus")
 	if docstatus != 0:
-		return {"success": False, "error": _("Invoice is no longer a draft")}
+		frappe.throw(_("Only draft invoices can be marked as draft printed"))
 
 	updates = {}
 	if frappe.db.has_column(doctype, "is_draft_printed"):
