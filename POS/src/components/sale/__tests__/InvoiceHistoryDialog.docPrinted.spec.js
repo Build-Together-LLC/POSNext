@@ -142,4 +142,41 @@ describe("InvoiceHistoryDialog - Is Doc Printed Status", () => {
 		expect(wrapper.text()).toContain("Is Doc Printed: Yes")
 		expect(wrapper.text()).toContain("1")
 	})
+
+	it("renders 'Is Draft Printed' for draft invoices and updates draft count on print", async () => {
+		mockResourceData = [
+			{
+				name: "ACC-SINV-2026-00003",
+				customer: "CUST-0003",
+				customer_name: "Charlie",
+				posting_date: "2026-11-04",
+				posting_time: "12:00:00",
+				grand_total: 150,
+				status: "Draft",
+				docstatus: 0,
+				is_return: 0,
+				is_draft_printed: "No",
+				draft_print_count: 0,
+			},
+		]
+
+		const wrapper = mountDialog()
+		await flushPromises()
+
+		expect(wrapper.text()).toContain("Is Draft Printed: No")
+
+		const printBtn = wrapper
+			.findAll("button")
+			.find((btn) => btn.attributes("title") === "Print")
+		await printBtn.trigger("click")
+
+		const emitted = wrapper.emitted("print-invoice")
+		expect(emitted).toBeDefined()
+		const callback = emitted[0][1]
+		callback({ is_draft_printed: "Yes", draft_print_count: 1 })
+		await nextTick()
+
+		expect(wrapper.text()).toContain("Is Draft Printed: Yes")
+		expect(wrapper.text()).toContain("1")
+	})
 })
