@@ -29,11 +29,13 @@ vi.mock("@/composables/useToast", () => ({
 const mockPrintWithProfile = vi.fn()
 const mockPrintByName = vi.fn()
 const mockMarkPrinted = vi.fn()
+const mockMarkDraftPrinted = vi.fn()
 
 vi.mock("@/utils/printInvoice", () => ({
 	printInvoiceWithProfileFormat: (...args) => mockPrintWithProfile(...args),
 	printInvoiceByName: (...args) => mockPrintByName(...args),
 	markInvoicePrinted: (...args) => mockMarkPrinted(...args),
+	markDraftPrinted: (...args) => mockMarkDraftPrinted(...args),
 }))
 
 vi.mock("@/utils/offline", () => ({
@@ -235,6 +237,45 @@ describe("POSSale - handlePrintInvoice", () => {
 		expect(mockMarkPrinted).not.toHaveBeenCalled()
 		expect(invoice.is_doc_printed).toBe("No")
 		expect(callback).not.toHaveBeenCalled()
+		expect(mockShowWarning).not.toHaveBeenCalled()
+	})
+
+	it("draft path: calls markDraftPrinted instead of markInvoicePrinted for draft invoices", async () => {
+		mockPrintByName.mockResolvedValue(true)
+		mockMarkDraftPrinted.mockResolvedValue({
+			success: true,
+			is_draft_printed: "Yes",
+			draft_print_count: 1,
+		})
+
+		const wrapper = mountPOSSale()
+		const draftInvoice = {
+			name: "ACC-SINV-2026-00099",
+			docstatus: 0,
+			status: "Draft",
+			is_draft_printed: "No",
+			draft_print_count: 0,
+		}
+		const callback = vi.fn()
+
+		await wrapper.vm.handlePrintInvoice(draftInvoice, callback)
+
+		expect(mockPrintByName).toHaveBeenCalledWith("ACC-SINV-2026-00099")
+		expect(mockMarkPrinted).not.toHaveBeenCalled()
+		expect(mockMarkDraftPrinted).toHaveBeenCalledWith(
+			expect.objectContaining({
+				name: "ACC-SINV-2026-00099",
+				invoice_name: "ACC-SINV-2026-00099",
+				draft_id: "ACC-SINV-2026-00099",
+			}),
+		)
+		expect(draftInvoice.is_draft_printed).toBe("Yes")
+		expect(draftInvoice.draft_print_count).toBe(1)
+		expect(callback).toHaveBeenCalledWith({
+			success: true,
+			is_draft_printed: "Yes",
+			draft_print_count: 1,
+		})
 		expect(mockShowWarning).not.toHaveBeenCalled()
 	})
 })

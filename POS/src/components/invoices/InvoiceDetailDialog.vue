@@ -415,8 +415,13 @@ function handlePrint() {
 	if (!invoiceData.value) return
 	emit("print-invoice", invoiceData.value, (res) => {
 		if (invoiceData.value) {
-			invoiceData.value.is_doc_printed = "Yes"
-			invoiceData.value.doc_print_count = res?.doc_print_count || (invoiceData.value.doc_print_count || 0) + 1
+			if (invoiceData.value.docstatus === 0 || invoiceData.value.status === "Draft" || res?.is_draft_printed) {
+				invoiceData.value.is_draft_printed = "Yes"
+				invoiceData.value.draft_print_count = res?.draft_print_count || (invoiceData.value.draft_print_count || 0) + 1
+			} else {
+				invoiceData.value.is_doc_printed = "Yes"
+				invoiceData.value.doc_print_count = res?.doc_print_count || (invoiceData.value.doc_print_count || 0) + 1
+			}
 		}
 	})
 }
