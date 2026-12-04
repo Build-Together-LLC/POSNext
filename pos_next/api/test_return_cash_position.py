@@ -21,3 +21,10 @@ class TestNetCashHeld(unittest.TestCase):
 
 	def test_never_negative(self):
 		self.assertEqual(net_cash_held(100, 0, 0, 0, 300)["refundable_balance"], 0)
+
+	def test_payment_counted_twice_is_capped_by_settled_amount(self):
+		result = net_cash_held(20000, 0, 23652, 0, 0, settled=23652)
+		self.assertEqual(result, {"total_received": 23652, "refundable_balance": 23652})
+
+	def test_settled_above_received_does_not_inflate(self):
+		self.assertEqual(net_cash_held(500, 0, 0, 0, 0, settled=3000)["total_received"], 500)
