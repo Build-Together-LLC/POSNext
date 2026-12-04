@@ -2312,21 +2312,30 @@ def get_invoice_for_return(invoice_name):
     return invoice_dict
 
 
-def net_cash_held(pos_paid, change, payment_entries_received, payment_entries_paid, refunded):
-    """Cash still held against an invoice: money received minus money already paid back."""
+def net_cash_held(pos_paid, change, payment_entries_received, payment_entries_paid, refunded, settled=None):
+    """Cash still held against an invoice: money received minus money already paid back.
+
+    settled is the amount the invoice's own outstanding shows as cleared (total - outstanding);
+    cash received can never exceed it, which guards against a payment being counted twice.
+    """
     received = flt(pos_paid) - flt(change) + flt(payment_entries_received)
+    if settled is not None:
+        received = min(received, flt(settled))
     held = max(0, received - flt(payment_entries_paid) - flt(refunded))
     return {"total_received": received, "refundable_balance": held}
 
 
 def _cash_position(invoice, invoice_name):
     """Cash received against an invoice (POS payments and Payment Entries) and what is still refundable."""
+    # POS Next mirrors the payments taken at the till as Payment Entries whose reference no is the
+    # invoice name; they are already part of paid_amount, so only the other entries are added.
     pe_rows = frappe.db.sql(
         """
         SELECT pe.payment_type, SUM(per.allocated_amount) AS amount
         FROM `tabPayment Entry Reference` per
         INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
         WHERE per.reference_doctype = %s AND per.reference_name = %s AND pe.docstatus = 1
+            AND IFNULL(pe.reference_no, '') != per.reference_name
         GROUP BY pe.payment_type
         """,
         [invoice.doctype, invoice_name],
@@ -2341,8 +2350,14 @@ def _cash_position(invoice, invoice_name):
         """,
         invoice_name,
     )[0][0]
+    settled = flt(invoice.rounded_total or invoice.grand_total) - flt(invoice.outstanding_amount)
     return net_cash_held(
-        invoice.paid_amount, invoice.change_amount, pe.get("Receive"), pe.get("Pay"), refunded
+        invoice.paid_amount,
+        invoice.change_amount,
+        pe.get("Receive"),
+        pe.get("Pay"),
+        refunded,
+        settled,
     )
 
 
