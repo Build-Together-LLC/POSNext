@@ -367,7 +367,7 @@
 								<div v-if="isPartiallyPaid && !isOriginalCreditSale" class="bg-blue-50 rounded-xl p-4 border border-blue-200 mb-4 text-start">
 									<h4 class="text-sm font-bold text-blue-900 mb-1">{{ __('Partially Paid Invoice') }}</h4>
 									<p class="text-xs text-blue-800 mb-2">
-										{{ __('This invoice was partially paid. The full return value is refunded up to the amount already received; any remainder adjusts the outstanding balance.') }}
+										{{ __('This invoice was partially paid. The refund will be split proportionally.') }}
 									</p>
 									<div class="flex flex-col gap-1 text-xs">
 										<div class="flex justify-between items-center">
@@ -619,7 +619,6 @@ import { getPaymentIcon } from "@/utils/payment"
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
 import { getInvoiceStatusColor } from "@/utils/invoice"
 import { Button, Dialog, Input, createResource } from "frappe-ui"
-import { computeReturnRefund } from "@/utils/returnRefund"
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import TranslatedHTML from "../common/TranslatedHTML.vue"
 
@@ -688,7 +687,6 @@ const isOriginalCreditSale = ref(false)
 // Track if original invoice was partially paid
 const isPartiallyPaid = ref(false)
 const originalPaidAmount = ref(0)
-const refundableBalance = ref(0)
 const originalOutstandingAmount = ref(0)
 
 // Resource for loading invoices (only those with items available for return).
@@ -771,19 +769,20 @@ const fetchInvoiceResource = createResource({
 			}))
 			returnItems.value.forEach(normalizeItemQty)
 
-			// Cash actually received against the invoice (POS payments plus later Payment Entries)
+			// Track payment amounts from original invoice
 			const totalPaidFromPayments = data.payments?.reduce((sum, p) => sum + Math.abs(p.amount || 0), 0) || 0
-			originalPaidAmount.value = data.total_received ?? (data.paid_amount || totalPaidFromPayments || 0)
-			refundableBalance.value = data.refundable_balance ?? originalPaidAmount.value
+			originalPaidAmount.value = data.paid_amount || totalPaidFromPayments || 0
 			originalOutstandingAmount.value = data.outstanding_amount || 0
 
-			// Credit sale (Pay on Account): nothing was received in cash and nothing was paid at POS
+			// Detect if original invoice was a credit sale (Pay on Account)
+			// Credit sale indicators:
+			// 1. No payments in the payments array, OR
+			// 2. Outstanding amount equals grand total (nothing was paid)
 			const hasNoPayments = !data.payments || data.payments.length === 0
 			const isFullyUnpaid = Math.abs(data.outstanding_amount - data.grand_total) < 0.01
-			isOriginalCreditSale.value =
-				originalPaidAmount.value < 0.01 && (hasNoPayments || isFullyUnpaid)
+			isOriginalCreditSale.value = hasNoPayments || (totalPaidFromPayments < 0.01 && isFullyUnpaid)
 
-			// Partially paid: some cash received and an amount still outstanding
+			// Detect if invoice was partially paid (has both paid amount and outstanding)
 			isPartiallyPaid.value = originalPaidAmount.value > 0 && originalOutstandingAmount.value > 0
 
 			// Load payment methods if not already loaded
@@ -962,24 +961,27 @@ const returnTotal = computed(() => returnNetTotal.value * invoiceGrossRatio.valu
 // consistently with the per-item amounts above it.
 const returnTaxTotal = computed(() => returnTotal.value - returnNetTotal.value)
 
-// Refund is the full return value, capped at the cash still held against the invoice;
-// only the part above that adjusts the outstanding balance.
-const returnSplit = computed(() => {
-	if (!originalInvoice.value) return { refund: 0, adjustment: 0 }
-	return computeReturnRefund({
-		returnTotal: returnTotal.value,
-		outstanding: originalOutstandingAmount.value,
-		totalReceived: originalPaidAmount.value,
-		refundableBalance: refundableBalance.value,
-	})
+// For partially paid invoices, calculate the proportional refundable amount
+const maxRefundableAmount = computed(() => {
+	if (!originalInvoice.value) return 0
+
+	// For fully paid invoices, refund up to return total
+	if (!isPartiallyPaid.value && !isOriginalCreditSale.value) {
+		return returnTotal.value
+	}
+
+	// For partially paid invoices, calculate proportional refund
+	// If return is 50% of grand total, refund 50% of paid amount
+	const grandTotal = Math.abs(originalInvoice.value.grand_total) || 1
+	const returnRatio = returnTotal.value / grandTotal
+	return Math.min(returnTotal.value, originalPaidAmount.value * returnRatio)
 })
 
-const maxRefundableAmount = computed(() => returnSplit.value.refund)
-
 // Amount that will be adjusted from outstanding (credit adjustment)
-const creditAdjustmentAmount = computed(() =>
-	isPartiallyPaid.value ? returnSplit.value.adjustment : 0
-)
+const creditAdjustmentAmount = computed(() => {
+	if (!isPartiallyPaid.value) return 0
+	return Math.max(0, returnTotal.value - maxRefundableAmount.value)
+})
 
 // Pre-rounding refund target — the full return value, or the refundable portion when the
 // original invoice was only partially paid.
