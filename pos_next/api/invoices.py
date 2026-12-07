@@ -2308,42 +2308,7 @@ def get_invoice_for_return(invoice_name):
             updated_items.append(item_copy)
 
     invoice_dict["items"] = updated_items
-    invoice_dict.update(_cash_position(invoice, invoice_name))
     return invoice_dict
-
-
-def net_cash_held(pos_paid, change, payment_entries_received, payment_entries_paid, refunded):
-    """Cash still held against an invoice: money received minus money already paid back."""
-    received = flt(pos_paid) - flt(change) + flt(payment_entries_received)
-    held = max(0, received - flt(payment_entries_paid) - flt(refunded))
-    return {"total_received": received, "refundable_balance": held}
-
-
-def _cash_position(invoice, invoice_name):
-    """Cash received against an invoice (POS payments and Payment Entries) and what is still refundable."""
-    pe_rows = frappe.db.sql(
-        """
-        SELECT pe.payment_type, SUM(per.allocated_amount) AS amount
-        FROM `tabPayment Entry Reference` per
-        INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
-        WHERE per.reference_doctype = %s AND per.reference_name = %s AND pe.docstatus = 1
-        GROUP BY pe.payment_type
-        """,
-        [invoice.doctype, invoice_name],
-        as_dict=1,
-    )
-    pe = {row.payment_type: flt(row.amount) for row in pe_rows}
-    refunded = frappe.db.sql(
-        """
-        SELECT COALESCE(SUM(ABS(paid_amount)), 0)
-        FROM `tabSales Invoice`
-        WHERE return_against = %s AND is_return = 1 AND docstatus = 1
-        """,
-        invoice_name,
-    )[0][0]
-    return net_cash_held(
-        invoice.paid_amount, invoice.change_amount, pe.get("Receive"), pe.get("Pay"), refunded
-    )
 
 
 @frappe.whitelist()
