@@ -161,9 +161,9 @@ async function initDB() {
 	}
 }
 
-// Server connectivity state
-let serverOnline = true
-let manualOffline = false
+// Whether the POS is offline, as decided by the main thread's network monitor
+// (utils/offline/offlineState.js), which owns that decision. The worker only follows it.
+let offline = false
 let csrfToken = null // CSRF token passed from main thread
 
 // Periodic stock sync state
@@ -318,32 +318,6 @@ function getMetrics() {
 			initialized: dbInitialized,
 		},
 	}
-}
-
-// Ping server to check connectivity
-async function pingServer() {
-	try {
-		const controller = new AbortController()
-		const timeoutId = setTimeout(() => controller.abort(), 3000)
-
-		const response = await fetch("/api/method/pos_next.api.ping", {
-			method: "GET",
-			signal: controller.signal,
-		})
-
-		clearTimeout(timeoutId)
-		serverOnline = response.ok
-		return serverOnline
-	} catch (error) {
-		serverOnline = false
-		return false
-	}
-}
-
-// Check offline status
-function isOffline(browserOnline) {
-	if (manualOffline) return true
-	return !browserOnline || !serverOnline
 }
 
 // Get offline invoice count
@@ -1149,7 +1123,7 @@ async function performStockSync() {
 		return
 	}
 
-	if (!serverOnline || manualOffline) {
+	if (offline) {
 		log.debug('Stock sync skipped: Server offline')
 		return
 	}
@@ -1303,14 +1277,6 @@ self.onmessage = async (event) => {
 				result = { success: true }
 				break
 
-			case "PING_SERVER":
-				result = await pingServer()
-				break
-
-			case "CHECK_OFFLINE":
-				result = isOffline(payload.browserOnline)
-				break
-
 			case "GET_INVOICE_COUNT":
 				result = await getOfflineInvoiceCount()
 				break
@@ -1375,14 +1341,9 @@ self.onmessage = async (event) => {
 				result = await deleteOfflineInvoice(payload.id)
 				break
 
-			case "SET_MANUAL_OFFLINE":
-				manualOffline = payload.value
-				// Broadcast status change so UI updates immediately
-				self.postMessage({
-					type: "SERVER_STATUS_CHANGE",
-					payload: { serverOnline: serverOnline && !manualOffline, manualOffline },
-				})
-				result = { success: true, manualOffline }
+			case "SET_OFFLINE":
+				offline = payload.value
+				result = { success: true }
 				break
 
 			case "UPDATE_STOCK_QUANTITIES":
@@ -1441,22 +1402,7 @@ async function initialize() {
 		await initDB()
 		log.info("Database ready")
 
-		// Start periodic server ping (every 30 seconds)
-		setInterval(async () => {
-			const isOnline = await pingServer()
-			self.postMessage({
-				type: "SERVER_STATUS_CHANGE",
-				payload: { serverOnline: isOnline, manualOffline },
-			})
-		}, 30000)
-
-		// Initial ping
-		const isOnline = await pingServer()
-
-		self.postMessage({
-			type: "WORKER_READY",
-			payload: { serverOnline: isOnline, manualOffline },
-		})
+		self.postMessage({ type: "WORKER_READY" })
 
 		log.success("Offline worker initialized and ready")
 	} catch (error) {
