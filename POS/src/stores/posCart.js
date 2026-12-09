@@ -76,6 +76,17 @@ export const usePOSCartStore = defineStore("posCart", () => {
 	const { showSuccess, showError, showWarning } = useToast()
 
 	// Computed
+	const holdRequestId = ref(null)
+
+	function getOrCreateHoldRequestId() {
+		if (!holdRequestId.value) {
+			holdRequestId.value =
+				globalThis.crypto?.randomUUID?.() ||
+				`hold-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+		}
+		return holdRequestId.value
+	}
+
 	const itemCount = computed(() => invoiceItems.value.length)
 	const isEmpty = computed(() => invoiceItems.value.length === 0)
 	const hasCustomer = computed(() => !!customer.value)
@@ -191,6 +202,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		appliedCoupon.value = null
 		dismissedOfferCodes.value = new Set()
 		currentDraftId.value = null
+		holdRequestId.value = null
 		lastPricedCartSignature = ""
 
 		// This sale is over. Whatever it failed to sell is written now, under the
@@ -1238,6 +1250,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		heldInvoiceName,
 		heldInvoiceModified,
 		offersRecalcInProgress,
+		holdRequestId,
+		getOrCreateHoldRequestId,
 		// Computed
 		itemCount,
 		isEmpty,

@@ -141,4 +141,16 @@ describe("InvoiceCart — item code + search in cart", () => {
 		await holdButton.trigger("click")
 		expect(wrapper.emitted("save-draft")).toBeUndefined()
 	})
+
+	it("ignores rapid duplicate clicks on hold button before isSavingDraft prop updates", async () => {
+		const wrapper = mountCart({ customer: { name: "CUST-001" } })
+		const holdButton = wrapper.find('[data-test="hold-button"]')
+
+		await Promise.all([
+			holdButton.trigger("click"),
+			holdButton.trigger("click"),
+		])
+
+		expect(wrapper.emitted("save-draft")).toHaveLength(1)
+	})
 })

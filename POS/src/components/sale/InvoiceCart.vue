@@ -873,8 +873,8 @@
 					type="button"
 					v-if="items.length > 0"
 					data-test="hold-button"
-					:disabled="isSavingDraft"
-					:aria-busy="isSavingDraft"
+					:disabled="isHoldDisabled"
+					:aria-busy="isHoldDisabled"
 					@click="handleHoldOrder"
 					:class="[
 						'flex-1 py-2.5 px-2 rounded-lg font-semibold text-xs transition-all touch-manipulation flex items-center justify-center',
@@ -1258,8 +1258,20 @@ function refreshOffers() {
 	}
 }
 
+const isHoldPending = ref(false)
+const isHoldDisabled = computed(() => props.isSavingDraft || isHoldPending.value)
+
+watch(
+	() => props.isSavingDraft,
+	(saving) => {
+		if (!saving) {
+			isHoldPending.value = false
+		}
+	},
+)
+
 function handleHoldOrder() {
-	if (props.isSavingDraft) {
+	if (props.isSavingDraft || isHoldPending.value) {
 		return
 	}
 
@@ -1270,7 +1282,13 @@ function handleHoldOrder() {
 		return
 	}
 
+	isHoldPending.value = true
 	emit("save-draft")
+	nextTick(() => {
+		if (!props.isSavingDraft) {
+			isHoldPending.value = false
+		}
+	})
 }
 
 // Fetch offers whenever the POS profile OR customer becomes available / changes.

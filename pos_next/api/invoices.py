@@ -1758,6 +1758,67 @@ def _get_pos_draft_doc(invoice_name, ptype="read"):
     return doc
 
 
+HOLD_DRAFT_IDEMPOTENCY_TTL = 300
+
+
+def _hold_draft_cache_key(client_request_id):
+    return f"pos_next:hold_draft:{frappe.session.user}:{client_request_id}"
+
+
+def _get_cached_hold_draft(cache_key):
+    """Return an existing draft Sales Invoice name for a repeated hold request, if any."""
+    try:
+        cached = frappe.cache().get(cache_key)
+    except Exception:
+        return None
+
+    if not cached:
+        return None
+
+    invoice_name = cached.decode() if isinstance(cached, bytes) else cached
+    if invoice_name and frappe.db.exists(
+        "Sales Invoice", {"name": invoice_name, "docstatus": 0}
+    ):
+        return invoice_name
+
+    return None
+
+
+def _cache_hold_draft(cache_key, invoice_name):
+    """Remember the created draft invoice name so duplicate hold requests return it."""
+    if not invoice_name:
+        return
+    try:
+        frappe.cache().set(cache_key, invoice_name, ex=HOLD_DRAFT_IDEMPOTENCY_TTL)
+    except Exception:
+        pass
+
+
+def _save_new_pos_draft_idempotent(data, client_request_id):
+    """Create a new draft Sales Invoice once per client_request_id, even under concurrent retries."""
+    from contextlib import nullcontext
+
+    cache_key = _hold_draft_cache_key(client_request_id)
+    existing_name = _get_cached_hold_draft(cache_key)
+    if existing_name:
+        return existing_name
+
+    try:
+        lock_ctx = frappe.cache().lock(f"{cache_key}:lock", timeout=15)
+    except Exception:
+        lock_ctx = nullcontext()
+
+    with lock_ctx:
+        existing_name = _get_cached_hold_draft(cache_key)
+        if existing_name:
+            return existing_name
+
+        saved = update_invoice(json.dumps(data, default=str))
+        invoice_name = saved.get("name")
+        _cache_hold_draft(cache_key, invoice_name)
+        return invoice_name
+
+
 @frappe.whitelist()
 def save_pos_draft(data):
     """Hold the current cart as a server-side Sales Invoice draft (create or update).
@@ -1767,6 +1828,7 @@ def save_pos_draft(data):
     summary rows get_pos_drafts lists).
     """
     data = json.loads(data) if isinstance(data, str) else data
+    client_request_id = data.pop("client_request_id", None)
 
     pos_profile = data.get("pos_profile")
     if not is_server_side_draft_enabled(pos_profile):
@@ -1789,9 +1851,13 @@ def save_pos_draft(data):
     data.setdefault("is_pos", 1)
     data.setdefault("update_stock", 1)
 
-    saved = update_invoice(json.dumps(data, default=str))
+    if client_request_id and not data.get("name"):
+        invoice_name = _save_new_pos_draft_idempotent(data, client_request_id)
+    else:
+        saved = update_invoice(json.dumps(data, default=str))
+        invoice_name = saved.get("name")
 
-    return _serialize_pos_draft(frappe.get_doc("Sales Invoice", saved.get("name")))
+    return _serialize_pos_draft(frappe.get_doc("Sales Invoice", invoice_name))
 
 
 def _pos_draft_filters(pos_profile=None, pos_opening_shift=None, owner=None):

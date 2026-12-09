@@ -1907,7 +1907,7 @@ function logoutWithCloseShift() {
 }
 
 async function handleSaveDraft() {
-	if (isHoldingDraft.value) return
+	if (isHoldingDraft.value || draftsStore.isSavingDraft) return
 	isHoldingDraft.value = true
 	try {
 		const savedDraft = await draftsStore.saveDraftInvoice(
