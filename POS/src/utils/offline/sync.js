@@ -2,40 +2,11 @@ import { call } from "@/utils/apiWrapper"
 import { db, getSetting, setSetting } from "./db"
 import { offlineState } from "./offlineState"
 
-// Ping server to check connectivity
-export const pingServer = async () => {
-	if (typeof window === "undefined") return true
-
-	try {
-		// Quick ping to check if server is reachable
-		const controller = new AbortController()
-		const timeoutId = setTimeout(() => controller.abort(), 3000) // 3 second timeout
-
-		const response = await fetch("/api/method/pos_next.api.ping", {
-			method: "GET",
-			signal: controller.signal,
-		})
-
-		clearTimeout(timeoutId)
-		const isOnline = response.ok
-		// Update centralized state (handles window sync automatically)
-		offlineState.setServerOnline(isOnline)
-		return isOnline
-	} catch (error) {
-		// Server unreachable
-		offlineState.setServerOnline(false)
-		return false
-	}
-}
-
 // Check if offline - uses centralized state manager
 export const isOffline = () => {
 	if (typeof window === "undefined") return false
 	return offlineState.isOffline
 }
-
-// NOTE: Periodic server ping is now handled by the offline worker
-// This prevents duplicate pings and centralizes the logic
 
 // Save invoice to offline queue
 export const saveOfflineInvoice = async (invoiceData) => {

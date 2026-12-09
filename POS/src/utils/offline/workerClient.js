@@ -15,7 +15,6 @@ class OfflineWorkerClient {
 		this.messageId = 0
 		this.pendingMessages = new Map()
 		this.ready = false
-		this.serverOnline = true
 		this.retryAttempts = new Map() // Track retry attempts per message type
 		this.workerCrashed = false
 		this.initAttempts = 0
@@ -28,6 +27,10 @@ class OfflineWorkerClient {
 		this.maxRetries = 3
 		this.retryDelay = 1000 // Base delay in ms
 		this.retryMultiplier = 2 // Exponential backoff multiplier
+
+		// The main thread's network monitor decides online/offline (with retries and a
+		// consecutive-failure threshold); the worker only needs to know the result.
+		offlineState.subscribe(({ isOffline }) => this.sendOffline(isOffline))
 	}
 
 	init() {
@@ -58,31 +61,10 @@ class OfflineWorkerClient {
 
 				if (type === "WORKER_READY") {
 					this.ready = true
-					this.serverOnline = payload.serverOnline
 					this.initAttempts = 0 // Reset on successful init
 					this.startHealthCheck()
-					// Initialize centralized offline state
-					offlineState.initialize({
-						serverOnline: payload.serverOnline,
-						manualOffline: payload.manualOffline || false
-					})
-					log.success("Offline worker ready", { serverOnline: payload.serverOnline })
-					return
-				}
-
-				if (type === "SERVER_STATUS_CHANGE") {
-					this.serverOnline = payload.serverOnline
-					// Update centralized offline state (handles window sync and events)
-					offlineState.updateState({
-						serverOnline: payload.serverOnline,
-						manualOffline: payload.manualOffline
-					})
-					// Also emit legacy event for backward compatibility
-					window.dispatchEvent(
-						new CustomEvent("offlineStatusChange", {
-							detail: { serverOnline: payload.serverOnline },
-						}),
-					)
+					this.sendOffline(offlineState.isOffline)
+					log.success("Offline worker ready")
 					return
 				}
 
@@ -359,9 +341,6 @@ class OfflineWorkerClient {
 					cacheReady: false,
 					lastSync: null
 				}
-			case "PING_SERVER":
-			case "CHECK_OFFLINE":
-				return true // Assume offline when worker unavailable
 			case "SAVE_INVOICE":
 			case "DELETE_INVOICE":
 			case "CACHE_ITEMS":
@@ -379,14 +358,6 @@ class OfflineWorkerClient {
 	}
 
 	// API Methods
-	async pingServer() {
-		return this.sendMessage("PING_SERVER")
-	}
-
-	async checkOffline(browserOnline) {
-		return this.sendMessage("CHECK_OFFLINE", { browserOnline })
-	}
-
 	async getOfflineInvoiceCount() {
 		return this.sendMessage("GET_INVOICE_COUNT")
 	}
@@ -433,13 +404,6 @@ class OfflineWorkerClient {
 
 	async deleteOfflineInvoice(id) {
 		return this.sendMessage("DELETE_INVOICE", { id })
-	}
-
-	async setManualOffline(value) {
-		// Update centralized offline state immediately for responsive UI
-		offlineState.setManualOffline(value)
-		// Also notify worker for persistence and sync
-		return this.sendMessage("SET_MANUAL_OFFLINE", { value })
 	}
 
 	async setCSRFToken(token) {
@@ -508,6 +472,13 @@ class OfflineWorkerClient {
 	 */
 	async triggerStockSync() {
 		return this.sendMessage("TRIGGER_STOCK_SYNC")
+	}
+
+	sendOffline(value) {
+		if (!this.ready) return
+		this.sendMessage("SET_OFFLINE", { value }).catch((error) =>
+			log.warn("Could not pass offline state to worker", error),
+		)
 	}
 
 	terminate() {
