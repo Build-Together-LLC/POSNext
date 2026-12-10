@@ -53,6 +53,7 @@ def remove_custom_fields():
 			"Sales Invoice-posa_pos_opening_shift",
 			"Sales Invoice-posa_is_printed",
 			"Sales Invoice-is_doc_printed",
+			"Sales Invoice-posa_hold_request_id",
 			# Note: Item-custom_company is shared with Nexus app
 			# Only remove if Nexus is not installed
 		]

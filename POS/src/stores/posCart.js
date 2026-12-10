@@ -88,6 +88,10 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		return holdRequestId.value
 	}
 
+	function resetHoldRequestId() {
+		holdRequestId.value = null
+	}
+
 	const itemCount = computed(() => invoiceItems.value.length)
 	const isEmpty = computed(() => invoiceItems.value.length === 0)
 	const hasCustomer = computed(() => !!customer.value)
@@ -1422,6 +1426,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		offersRecalcInProgress,
 		holdRequestId,
 		getOrCreateHoldRequestId,
+		resetHoldRequestId,
 		// Computed
 		itemCount,
 		isEmpty,

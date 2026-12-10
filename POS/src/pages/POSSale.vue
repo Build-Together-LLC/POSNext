@@ -1907,7 +1907,7 @@ function logoutWithCloseShift() {
 }
 
 async function handleSaveDraft() {
-	if (isHoldingDraft.value || draftsStore.isSavingDraft) return
+	if (isHoldingDraft.value) return
 	isHoldingDraft.value = true
 	try {
 		const savedDraft = await draftsStore.saveDraftInvoice(
@@ -1974,6 +1974,7 @@ async function handleLoadDraft(draft) {
 		cartStore.invoiceItems = draftData.items
 		cartStore.setCustomer(draftData.customer)
 		cartStore.currentDraftId = draft.draft_id // Set current draft ID
+		cartStore.resetHoldRequestId?.()
 		// Bind the cart to the held Sales Invoice (server draft, or a cached draft
 		// resumed from one) so checkout updates and submits that same document
 		// with the values on screen at that time.

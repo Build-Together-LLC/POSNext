@@ -99,6 +99,7 @@ fixtures = [
 					"Sales Invoice-posa_is_printed",
 					"Sales Invoice-is_doc_printed",
 					"Sales Invoice-posa_is_locked",
+					"Sales Invoice-posa_hold_request_id",
 					"Item-custom_company",
 					"POS Profile-posa_cash_mode_of_payment",
 					"POS Profile-posa_allow_delete",

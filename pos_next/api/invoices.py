@@ -1758,65 +1758,25 @@ def _get_pos_draft_doc(invoice_name, ptype="read"):
     return doc
 
 
-HOLD_DRAFT_IDEMPOTENCY_TTL = 300
-
-
-def _hold_draft_cache_key(client_request_id):
-    return f"pos_next:hold_draft:{frappe.session.user}:{client_request_id}"
-
-
-def _get_cached_hold_draft(cache_key):
-    """Return an existing draft Sales Invoice name for a repeated hold request, if any."""
-    try:
-        cached = frappe.cache().get(cache_key)
-    except Exception:
-        return None
-
-    if not cached:
-        return None
-
-    invoice_name = cached.decode() if isinstance(cached, bytes) else cached
-    if invoice_name and frappe.db.exists(
-        "Sales Invoice", {"name": invoice_name, "docstatus": 0}
-    ):
-        return invoice_name
-
-    return None
-
-
-def _cache_hold_draft(cache_key, invoice_name):
-    """Remember the created draft invoice name so duplicate hold requests return it."""
-    if not invoice_name:
-        return
-    try:
-        frappe.cache().set(cache_key, invoice_name, ex=HOLD_DRAFT_IDEMPOTENCY_TTL)
-    except Exception:
-        pass
-
-
 def _save_new_pos_draft_idempotent(data, client_request_id):
-    """Create a new draft Sales Invoice once per client_request_id, even under concurrent retries."""
-    from contextlib import nullcontext
-
-    cache_key = _hold_draft_cache_key(client_request_id)
-    existing_name = _get_cached_hold_draft(cache_key)
-    if existing_name:
-        return existing_name
-
-    try:
-        lock_ctx = frappe.cache().lock(f"{cache_key}:lock", timeout=15)
-    except Exception:
-        lock_ctx = nullcontext()
-
-    with lock_ctx:
-        existing_name = _get_cached_hold_draft(cache_key)
-        if existing_name:
-            return existing_name
+    """Create or update a draft Sales Invoice once per client_request_id."""
+    lock_key = f"pos_next:hold_draft:{frappe.session.user}:{client_request_id}:lock"
+    with frappe.cache().lock(lock_key, timeout=15):
+        if frappe.db.has_column("Sales Invoice", "posa_hold_request_id"):
+            existing_name = frappe.db.get_value(
+                "Sales Invoice",
+                {"posa_hold_request_id": client_request_id, "docstatus": 0},
+                "name",
+                for_update=True,
+            )
+            if existing_name:
+                data["name"] = existing_name
+            else:
+                data["posa_hold_request_id"] = client_request_id
 
         saved = update_invoice(json.dumps(data, default=str))
-        invoice_name = saved.get("name")
-        _cache_hold_draft(cache_key, invoice_name)
-        return invoice_name
+        frappe.db.commit()
+        return saved.get("name")
 
 
 @frappe.whitelist()
