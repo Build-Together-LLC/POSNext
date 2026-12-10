@@ -4,6 +4,7 @@
 
 from __future__ import unicode_literals
 import json
+import time
 import frappe
 from frappe import _
 from frappe.utils import (
@@ -126,30 +127,91 @@ def _get_available_stock(item):
     return flt(bin_qty) or 0
 
 
-def _collect_stock_errors(items):
-    """Return list of items exceeding available stock."""
-    errors = []
-    for d in items:
+def _is_stock_item(item_row):
+    """Return True when the item row represents a stock item."""
+    if item_row.get("is_stock_item") is not None:
+        return bool(cint(item_row.get("is_stock_item")))
+
+    item_code = item_row.get("item_code")
+    if not item_code:
+        return False
+
+    return bool(cint(frappe.db.get_value("Item", item_code, "is_stock_item") or 0))
+
+
+def _collect_stock_errors(items, default_warehouse=None):
+    """Return list of items exceeding available stock, aggregated by item+warehouse+batch."""
+    grouped = {}
+    order = []
+
+    for d in items or []:
         if flt(d.get("qty")) < 0:
             continue
 
-        available = _get_available_stock(d)
+        item_code = d.get("item_code")
+        if not item_code or not _is_stock_item(d):
+            continue
+
+        warehouse = d.get("warehouse") or default_warehouse
+        batch_no = d.get("batch_no") or None
         requested = flt(
             d.get("stock_qty")
             or (flt(d.get("qty")) * flt(d.get("conversion_factor") or 1))
         )
 
-        if requested > available:
+        key = (item_code, warehouse, batch_no)
+        if key not in grouped:
+            grouped[key] = {
+                "item_code": item_code,
+                "item_name": d.get("item_name") or item_code,
+                "warehouse": warehouse,
+                "batch_no": batch_no,
+                "requested_qty": 0.0,
+            }
+            order.append(key)
+        grouped[key]["requested_qty"] += requested
+
+    errors = []
+    for key in order:
+        entry = grouped[key]
+        available = _get_available_stock(entry)
+        if entry["requested_qty"] > available:
             errors.append(
                 {
-                    "item_code": d.get("item_code"),
-                    "warehouse": d.get("warehouse"),
-                    "requested_qty": requested,
+                    "item_code": entry["item_code"],
+                    "item_name": entry["item_name"],
+                    "warehouse": entry["warehouse"],
+                    "requested_qty": entry["requested_qty"],
                     "available_qty": available,
                 }
             )
 
     return errors
+
+
+def _format_stock_error_message(errors):
+    """Build a human-readable stock error message naming each item and warehouse."""
+    lines = []
+    for err in errors:
+        item_code = err.get("item_code") or _("Unknown Item")
+        item_name = err.get("item_name")
+        item_label = (
+            f"{item_code} ({item_name})"
+            if item_name and item_name != item_code
+            else item_code
+        )
+        warehouse = err.get("warehouse") or _("Unknown Warehouse")
+        lines.append(
+            _(
+                "Insufficient stock for {0} in warehouse {1}: requested {2}, available {3}."
+            ).format(
+                item_label,
+                warehouse,
+                flt(err.get("requested_qty")),
+                flt(err.get("available_qty")),
+            )
+        )
+    return "\n".join(lines)
 
 
 def _should_block(pos_profile):
@@ -187,6 +249,20 @@ def _should_block(pos_profile):
     return True
 
 
+def _validate_stock_items(items, pos_profile, default_warehouse=None, update_stock=1):
+    """Validate stock availability for a list of item dicts before insert/submit."""
+    if not cint(update_stock) or not _should_block(pos_profile):
+        return
+
+    errors = _collect_stock_errors(items, default_warehouse=default_warehouse)
+    if errors:
+        frappe.throw(
+            _format_stock_error_message(errors),
+            frappe.ValidationError,
+            title=_("Insufficient Stock"),
+        )
+
+
 def _validate_stock_on_invoice(invoice_doc):
     """Validate stock availability before submission."""
     if invoice_doc.doctype == "Sales Invoice" and not cint(
@@ -195,18 +271,18 @@ def _validate_stock_on_invoice(invoice_doc):
         return
 
     # Collect all stock items to check
-    items_to_check = [d.as_dict() for d in invoice_doc.items if d.get("is_stock_item")]
+    items_to_check = [d.as_dict() for d in invoice_doc.items if _is_stock_item(d)]
 
     # Include packed items if present
     if hasattr(invoice_doc, "packed_items"):
         items_to_check.extend([d.as_dict() for d in invoice_doc.packed_items])
 
-    # Check for stock errors
-    errors = _collect_stock_errors(items_to_check)
-
-    # Throw error if stock insufficient and blocking is enabled
-    if errors and _should_block(invoice_doc.pos_profile):
-        frappe.throw(frappe.as_json({"errors": errors}), frappe.ValidationError)
+    _validate_stock_items(
+        items_to_check,
+        invoice_doc.pos_profile,
+        default_warehouse=invoice_doc.get("set_warehouse"),
+        update_stock=getattr(invoice_doc, "update_stock", 1),
+    )
 
 
 def _auto_set_return_batches(invoice_doc):
@@ -707,6 +783,99 @@ def update_invoice(data):
         raise
 
 
+def _prepare_invoice_for_submit(invoice_doc, invoice, data, pos_profile, applied_pricing_rules):
+    """Apply POS submit-time fields and validations to a draft Sales Invoice."""
+    invoice_doc.update_stock = 1
+
+    # Copy accounting dimensions from POS Profile if not already set
+    if pos_profile and not invoice_doc.get("branch"):
+        try:
+            pos_profile_doc = frappe.get_cached_doc("POS Profile", pos_profile)
+            if hasattr(pos_profile_doc, "branch") and pos_profile_doc.branch:
+                invoice_doc.branch = pos_profile_doc.branch
+                for item in invoice_doc.get("items", []):
+                    if not item.get("branch"):
+                        item.branch = pos_profile_doc.branch
+        except Exception:
+            pass  # Branch is optional, continue without it
+
+    # Set accounts for all payment methods before saving
+    for payment in invoice_doc.payments:
+        if payment.mode_of_payment:
+            account_info = get_payment_account(
+                payment.mode_of_payment, invoice_doc.company
+            )
+            payment.account = account_info["account"]
+
+    # Handle sales team (multiple sales persons)
+    sales_team_data = invoice.get("sales_team") or data.get("sales_team")
+    if sales_team_data:
+        invoice_doc.sales_team = []
+        for member in sales_team_data:
+            invoice_doc.append("sales_team", {
+                "sales_person": member.get("sales_person"),
+                "allocated_percentage": member.get("allocated_percentage", 0),
+            })
+
+    # Handle POS Coupon if coupon_code is provided
+    coupon_code = invoice.get("coupon_code") or data.get("coupon_code")
+    if coupon_code:
+        if frappe.db.table_exists("POS Coupon"):
+            try:
+                from pos_next.pos_next.doctype.pos_coupon.pos_coupon import increment_coupon_usage
+                increment_coupon_usage(coupon_code)
+            except Exception as e:
+                frappe.log_error(
+                    title="Failed to increment coupon usage",
+                    message=f"Coupon: {coupon_code}, Error: {str(e)}"
+                )
+
+    # Auto-set batch numbers for returns
+    _auto_set_return_batches(invoice_doc)
+
+    # Validate stock availability before save/submit when blocking is enabled
+    _validate_stock_on_invoice(invoice_doc)
+
+    invoice_doc.ignore_pricing_rule = 1
+    invoice_doc.flags.ignore_pricing_rule = True
+
+    # Record which pricing rules the cashier applied. ERPNext resets the
+    # Pricing Rules table on every validate while ignore_pricing_rule is set,
+    # so the validate hook rebuilds it from this flag on both save and submit.
+    if applied_pricing_rules is not None:
+        invoice_doc.flags.pos_applied_pricing_rules = applied_pricing_rules
+
+    invoice_doc.flags.ignore_permissions = True
+    frappe.flags.ignore_account_permission = True
+
+
+def _handle_timestamp_mismatch_on_submit(doctype, invoice_name, err):
+    """Roll back and turn a concurrent submit into a clear 'Already Submitted' error."""
+    frappe.db.rollback()
+    docstatus = (
+        frappe.db.get_value(doctype, invoice_name, "docstatus")
+        if invoice_name
+        else None
+    )
+    if cint(docstatus) == 1:
+        frappe.throw(
+            _(
+                "Invoice {0} has already been submitted, most likely from another "
+                "terminal. Refresh the held invoices before continuing - do not "
+                "charge this sale again."
+            ).format(invoice_name),
+            title=_("Already Submitted"),
+        )
+    if cint(docstatus) == 2:
+        frappe.throw(
+            _("Invoice {0} has been cancelled and can no longer be edited.").format(
+                invoice_name
+            ),
+            title=_("Invoice Cancelled"),
+        )
+    raise err
+
+
 @frappe.whitelist()
 def submit_invoice(invoice=None, data=None):
     """Submit the invoice (Step 2)."""
@@ -778,130 +947,47 @@ def submit_invoice(invoice=None, data=None):
             invoice_doc.update(invoice)
             _clear_stale_party_details(invoice_doc, previous_customer, invoice)
         else:
+            # Check stock before inserting a new Sales Invoice so a stock failure
+            # never creates a draft or consumes a naming series number.
+            _validate_stock_items(
+                invoice.get("items") or [],
+                pos_profile,
+                default_warehouse=invoice.get("set_warehouse"),
+                update_stock=invoice.get("update_stock", 1),
+            )
             invoice.pop("name", None)
             created = update_invoice(json.dumps(invoice, default=str))
             invoice_name = created.get("name")
             invoice_doc = frappe.get_doc(doctype, invoice_name)
 
-        # Ensure update_stock is set
-        invoice_doc.update_stock = 1
-
-        # Copy accounting dimensions from POS Profile if not already set
-        if pos_profile and not invoice_doc.get("branch"):
-            try:
-                pos_profile_doc = frappe.get_cached_doc("POS Profile", pos_profile)
-                if hasattr(pos_profile_doc, "branch") and pos_profile_doc.branch:
-                    invoice_doc.branch = pos_profile_doc.branch
-                    # Also set branch on all items for GL entries
-                    for item in invoice_doc.get("items", []):
-                        if not item.get("branch"):
-                            item.branch = pos_profile_doc.branch
-            except Exception:
-                pass  # Branch is optional, continue without it
-
-        # Set accounts for all payment methods before saving
-        for payment in invoice_doc.payments:
-            if payment.mode_of_payment:
-                account_info = get_payment_account(
-                    payment.mode_of_payment, invoice_doc.company
-                )
-                payment.account = account_info["account"]
-
-        # Handle sales team (multiple sales persons)
-        sales_team_data = invoice.get("sales_team") or data.get("sales_team")
-        if sales_team_data:
-            # Clear existing sales team entries
-            invoice_doc.sales_team = []
-
-            # Add new sales team entries
-            for member in sales_team_data:
-                invoice_doc.append("sales_team", {
-                    "sales_person": member.get("sales_person"),
-                    "allocated_percentage": member.get("allocated_percentage", 0),
-                })
-
-        # Handle POS Coupon if coupon_code is provided
-        coupon_code = invoice.get("coupon_code") or data.get("coupon_code")
-        if coupon_code:
-            # Increment usage counter for POS Coupon
-            if frappe.db.table_exists("POS Coupon"):
-                try:
-                    from pos_next.pos_next.doctype.pos_coupon.pos_coupon import increment_coupon_usage
-                    increment_coupon_usage(coupon_code)
-                except Exception as e:
-                    frappe.log_error(
-                        title="Failed to increment coupon usage",
-                        message=f"Coupon: {coupon_code}, Error: {str(e)}"
-                    )
-
-        # Auto-set batch numbers for returns
-        _auto_set_return_batches(invoice_doc)
-
-        # Check if POS Settings allows negative stock
-        pos_settings_allow_negative = False
-        if pos_profile:
-            pos_settings_allow_negative = cint(
-                frappe.db.get_value(
-                    "POS Settings",
-                    {"pos_profile": pos_profile},
-                    "allow_negative_stock"
-                ) or 0
+        max_deadlock_retries = 2
+        for attempt in range(max_deadlock_retries + 1):
+            _prepare_invoice_for_submit(
+                invoice_doc, invoice, data, pos_profile, applied_pricing_rules
             )
-
-        # Validate stock availability only if negative stock is not allowed
-        if not pos_settings_allow_negative:
-            _validate_stock_on_invoice(invoice_doc)
-
-
-        invoice_doc.ignore_pricing_rule = 1
-        invoice_doc.flags.ignore_pricing_rule = True
-
-        # Record which pricing rules the cashier applied. ERPNext resets the
-        # Pricing Rules table on every validate while ignore_pricing_rule is set,
-        # so the validate hook rebuilds it from this flag on both save and submit.
-        if applied_pricing_rules is not None:
-            invoice_doc.flags.pos_applied_pricing_rules = applied_pricing_rules
-
-        # Save before submit
-        invoice_doc.flags.ignore_permissions = True
-        frappe.flags.ignore_account_permission = True
-        invoice_doc.save()
-
-        # Submit invoice with error handling
-        # Note: Negative stock handling is now done through the CustomSalesInvoice override
-        # which checks POS Settings in the update_stock_ledger method
-        try:
-            invoice_doc.submit()
-        except Exception as submit_error:
-            # If submission fails, cleanup the invoice to prevent stock reservation issues
             try:
-                # Reload to get current state
-                current_doc = frappe.get_doc("Sales Invoice", invoice_doc.name)
-
-                # If already submitted, must cancel before deleting
-                if current_doc.docstatus == 1:
-                    current_doc.flags.ignore_permissions = True
-                    current_doc.cancel()
-
-                # Now delete the cancelled/draft invoice
-                frappe.delete_doc(
-                    "Sales Invoice",
-                    invoice_doc.name,
-                    force=True,
-                    ignore_permissions=True,
-                )
-                frappe.db.commit()
-            except Exception:
-                # Silent fail on cleanup - don't hide original error
-                pass
-
-            # Re-raise the original submission error
-            raise submit_error
+                invoice_doc.save()
+                invoice_doc.submit()
+                break
+            except frappe.TimestampMismatchError as ts_error:
+                _handle_timestamp_mismatch_on_submit(doctype, invoice_doc.name, ts_error)
+            except frappe.QueryDeadlockError:
+                frappe.db.rollback()
+                if attempt >= max_deadlock_retries:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+                _assert_not_stale(doctype, invoice_doc.name, client_modified)
+                reloaded = _get_editable_invoice(doctype, invoice_doc.name)
+                if reloaded is None:
+                    raise
+                previous_customer = reloaded.get("customer")
+                reloaded.update(invoice)
+                _clear_stale_party_details(reloaded, previous_customer, invoice)
+                invoice_doc = reloaded
 
         # Settle what this cart could not sell against the sale that came out of
-        # it. Only now the invoice has actually committed - the failure branch
-        # above deletes it, and a loss row pointing at a deleted invoice would be
-        # worse than no link at all. Never allowed to fail a banked sale.
+        # it. Only now the invoice has actually submitted; never allowed to fail a
+        # banked sale.
         order_loss_session = data.get("order_loss_session") or invoice.get(
             "order_loss_session"
         )
@@ -991,8 +1077,10 @@ def get_invoice(invoice_name):
 	val = doc_dict.get("is_doc_printed")
 	if str(val).strip().lower() in ("yes", "1", "true") or doc_dict.get("posa_is_printed") == 1:
 		doc_dict["is_doc_printed"] = "Yes"
+		doc_dict["doc_print_count"] = cint(doc_dict.get("doc_print_count") or 1)
 	else:
 		doc_dict["is_doc_printed"] = "No"
+		doc_dict["doc_print_count"] = cint(doc_dict.get("doc_print_count") or 0)
 
 	return doc_dict
 
@@ -1007,7 +1095,7 @@ def mark_invoice_printed(invoice_name):
 		invoice_name: Sales Invoice (or POS Invoice) name
 
 	Returns:
-		dict with status and invoice details
+		dict with status, print count and invoice details
 	"""
 	if not invoice_name:
 		frappe.throw(_("Invoice name is required"))
@@ -1030,11 +1118,73 @@ def mark_invoice_printed(invoice_name):
 	if frappe.db.has_column(doctype, "is_doc_printed"):
 		updates["is_doc_printed"] = "Yes"
 
+	has_count_col = frappe.db.has_column(doctype, "doc_print_count")
+	current_count = 0
+	if has_count_col:
+		current_count = cint(frappe.db.get_value(doctype, invoice_name, "doc_print_count") or 0)
+		updates["doc_print_count"] = current_count + 1
+
 	if updates:
 		frappe.db.set_value(doctype, invoice_name, updates, update_modified=False)
 		frappe.db.commit()
 
-	return {"success": True, "name": invoice_name, "is_doc_printed": "Yes"}
+	new_count = updates.get("doc_print_count", current_count + 1)
+	return {
+		"success": True,
+		"name": invoice_name,
+		"is_doc_printed": "Yes",
+		"doc_print_count": new_count,
+	}
+
+
+@frappe.whitelist()
+def mark_draft_printed(draft_id=None, invoice_name=None):
+	"""
+	Mark a draft invoice document as printed ("Is Draft Printed" = "Yes").
+	Updates only after a successful draft print operation on draft invoices.
+
+	Args:
+		draft_id / invoice_name: Sales Invoice name or draft identifier
+
+	Returns:
+		dict with status, draft print count and draft details
+	"""
+	name = invoice_name or draft_id
+	if not name:
+		frappe.throw(_("Invoice name is required"))
+
+	doctype = "Sales Invoice"
+	if not frappe.db.exists(doctype, name):
+		frappe.throw(_("Invoice {0} does not exist").format(name))
+
+	if not frappe.has_permission(doctype, "write", name):
+		frappe.throw(_("You don't have permission to update this invoice"))
+
+	docstatus = frappe.db.get_value(doctype, name, "docstatus")
+	if docstatus != 0:
+		frappe.throw(_("Only draft invoices can be marked as draft printed"))
+
+	updates = {}
+	if frappe.db.has_column(doctype, "is_draft_printed"):
+		updates["is_draft_printed"] = "Yes"
+
+	has_count = frappe.db.has_column(doctype, "draft_print_count")
+	current_count = 0
+	if has_count:
+		current_count = cint(frappe.db.get_value(doctype, name, "draft_print_count") or 0)
+		updates["draft_print_count"] = current_count + 1
+
+	if updates:
+		frappe.db.set_value(doctype, name, updates, update_modified=False)
+		frappe.db.commit()
+
+	new_count = updates.get("draft_print_count", current_count + 1)
+	return {
+		"success": True,
+		"name": name,
+		"is_draft_printed": "Yes",
+		"draft_print_count": new_count,
+	}
 
 
 @frappe.whitelist()
@@ -1196,6 +1346,7 @@ def get_invoices(
 
 	has_doc_printed_col = frappe.db.has_column("Sales Invoice", "is_doc_printed")
 	has_posa_printed_col = frappe.db.has_column("Sales Invoice", "posa_is_printed")
+	has_doc_print_count_col = frappe.db.has_column("Sales Invoice", "doc_print_count")
 	if has_doc_printed_col:
 		doc_printed_field = "IFNULL(NULLIF(`tabSales Invoice`.is_doc_printed, ''), 'No') AS is_doc_printed,"
 	elif has_posa_printed_col:
@@ -1204,6 +1355,7 @@ def get_invoices(
 		doc_printed_field = "'No' AS is_doc_printed,"
 
 	posa_printed_field = "`tabSales Invoice`.posa_is_printed" if has_posa_printed_col else "0 AS posa_is_printed"
+	doc_print_count_field = "IFNULL(`tabSales Invoice`.doc_print_count, 0) AS doc_print_count," if has_doc_print_count_col else "0 AS doc_print_count,"
 
 	invoices = frappe.db.sql(f"""
 		SELECT
@@ -1221,6 +1373,7 @@ def get_invoices(
 			`tabSales Invoice`.return_against,
 			`tabSales Invoice`.pos_profile,
 			{doc_printed_field}
+			{doc_print_count_field}
 			{posa_printed_field}
 		FROM
 			`tabSales Invoice`
@@ -1259,8 +1412,10 @@ def get_invoices(
 			raw_val = invoice.get("is_doc_printed")
 			if str(raw_val).strip().lower() in ("yes", "1", "true") or invoice.get("posa_is_printed") == 1:
 				invoice["is_doc_printed"] = "Yes"
+				invoice["doc_print_count"] = cint(invoice.get("doc_print_count") or 1)
 			else:
 				invoice["is_doc_printed"] = "No"
+				invoice["doc_print_count"] = cint(invoice.get("doc_print_count") or 0)
 
 	return invoices
 
@@ -1486,57 +1641,10 @@ def delete_invoice(invoice):
 
 @frappe.whitelist()
 def cleanup_old_drafts(pos_profile=None, max_age_hours=24):
-    """
-    Clean up old draft invoices to prevent stock reservation issues.
-    Deletes drafts older than max_age_hours (default 24 hours).
-    """
-    from datetime import datetime, timedelta
-
-    if is_server_side_draft_enabled(pos_profile):
-        return {
-            "deleted": 0,
-            "message": "Skipped: server side draft invoices are enabled for this profile",
-        }
-
-    doctype = "Sales Invoice"
-    cutoff_time = datetime.now() - timedelta(hours=int(max_age_hours))
-
-    filters = {
-        "docstatus": 0,  # Draft only
-        "modified": ["<", cutoff_time.strftime("%Y-%m-%d %H:%M:%S")],
-    }
-
-    # Optionally filter by POS profile
-    if pos_profile:
-        filters["pos_profile"] = pos_profile
-
-    # Get old drafts
-    old_drafts = frappe.get_all(
-        doctype,
-        filters=filters,
-        fields=["name", "modified"],
-        limit_page_length=100,  # Safety limit
-    )
-
-    deleted_count = 0
-    for draft in old_drafts:
-        try:
-            frappe.delete_doc(
-                doctype, draft["name"], force=True, ignore_permissions=True
-            )
-            deleted_count += 1
-        except Exception as e:
-            frappe.log_error(
-                f"Failed to delete draft {draft['name']}: {str(e)}",
-                "Draft Cleanup Error",
-            )
-
-    if deleted_count > 0:
-        frappe.db.commit()
-
+    """Preserved as a no-op so failed or held drafts are never auto-deleted."""
     return {
-        "deleted": deleted_count,
-        "message": f"Cleaned up {deleted_count} old draft invoices",
+        "deleted": 0,
+        "message": "Disabled: draft invoices are preserved",
     }
 
 
@@ -1688,6 +1796,10 @@ def _serialize_pos_draft(doc):
     is_locked_by_me = bool(holder and holder.get("user") == frappe.session.user)
     locked_by = (holder.get("full_name") or holder.get("user")) if holder else None
 
+    val = doc.get("is_draft_printed")
+    is_draft_printed = "Yes" if str(val).strip().lower() in ("yes", "1", "true") else "No"
+    draft_print_count = cint(doc.get("draft_print_count") or (1 if is_draft_printed == "Yes" else 0))
+
     return {
         # draft_id keeps the browser-draft contract so the dialogs, the cart's
         # currentDraftId and the delete/print handlers all work unchanged.
@@ -1697,6 +1809,8 @@ def _serialize_pos_draft(doc):
         "is_locked": is_locked,
         "is_locked_by_me": is_locked_by_me,
         "locked_by": locked_by,
+        "is_draft_printed": is_draft_printed,
+        "draft_print_count": draft_print_count,
         "pos_profile": doc.pos_profile,
         "pos_opening_shift": doc.get("posa_pos_opening_shift"),
         "customer": {
@@ -1911,6 +2025,10 @@ def _serialize_pos_draft_summary(row, item_rows):
     is_locked_by_me = bool(holder and holder.get("user") == frappe.session.user)
     locked_by = (holder.get("full_name") or holder.get("user")) if holder else None
 
+    val = row.get("is_draft_printed")
+    is_draft_printed = "Yes" if str(val).strip().lower() in ("yes", "1", "true") else "No"
+    draft_print_count = cint(row.get("draft_print_count") or (1 if is_draft_printed == "Yes" else 0))
+
     return {
         # draft_id keeps the browser-draft contract (see _serialize_pos_draft).
         "draft_id": row.get("name"),
@@ -1920,6 +2038,8 @@ def _serialize_pos_draft_summary(row, item_rows):
         "is_locked": is_locked,
         "is_locked_by_me": is_locked_by_me,
         "locked_by": locked_by,
+        "is_draft_printed": is_draft_printed,
+        "draft_print_count": draft_print_count,
         "pos_profile": row.get("pos_profile"),
         "pos_opening_shift": row.get("posa_pos_opening_shift"),
         "customer": {
@@ -1981,6 +2101,10 @@ def get_pos_drafts(pos_profile=None, pos_opening_shift=None, limit=0, owner=None
         fields.append("posa_is_locked")
     if frappe.db.has_column("Sales Invoice", "posa_pos_opening_shift"):
         fields.append("posa_pos_opening_shift")
+    if frappe.db.has_column("Sales Invoice", "is_draft_printed"):
+        fields.append("is_draft_printed")
+    if frappe.db.has_column("Sales Invoice", "draft_print_count"):
+        fields.append("draft_print_count")
 
     rows = frappe.get_all(
         "Sales Invoice",
@@ -2210,7 +2334,57 @@ def get_invoice_for_return(invoice_name):
             updated_items.append(item_copy)
 
     invoice_dict["items"] = updated_items
+    invoice_dict.update(_cash_position(invoice, invoice_name))
     return invoice_dict
+
+
+def net_cash_held(pos_paid, change, payment_entries_received, payment_entries_paid, refunded, settled=None):
+    """Cash still held against an invoice: money received minus money already paid back.
+
+    settled is the amount the invoice's own outstanding shows as cleared (total - outstanding);
+    cash received can never exceed it, which guards against a payment being counted twice.
+    """
+    received = flt(pos_paid) - flt(change) + flt(payment_entries_received)
+    if settled is not None:
+        received = min(received, flt(settled))
+    held = max(0, received - flt(payment_entries_paid) - flt(refunded))
+    return {"total_received": received, "refundable_balance": held}
+
+
+def _cash_position(invoice, invoice_name):
+    """Cash received against an invoice (POS payments and Payment Entries) and what is still refundable."""
+    # POS Next mirrors the payments taken at the till as Payment Entries whose reference no is the
+    # invoice name; they are already part of paid_amount, so only the other entries are added.
+    pe_rows = frappe.db.sql(
+        """
+        SELECT pe.payment_type, SUM(per.allocated_amount) AS amount
+        FROM `tabPayment Entry Reference` per
+        INNER JOIN `tabPayment Entry` pe ON pe.name = per.parent
+        WHERE per.reference_doctype = %s AND per.reference_name = %s AND pe.docstatus = 1
+            AND IFNULL(pe.reference_no, '') != per.reference_name
+        GROUP BY pe.payment_type
+        """,
+        [invoice.doctype, invoice_name],
+        as_dict=1,
+    )
+    pe = {row.payment_type: flt(row.amount) for row in pe_rows}
+    refunded = frappe.db.sql(
+        """
+        SELECT COALESCE(SUM(ABS(paid_amount)), 0)
+        FROM `tabSales Invoice`
+        WHERE return_against = %s AND is_return = 1 AND docstatus = 1
+        """,
+        invoice_name,
+    )[0][0]
+    settled = flt(invoice.rounded_total or invoice.grand_total) - flt(invoice.outstanding_amount)
+    return net_cash_held(
+        invoice.paid_amount,
+        invoice.change_amount,
+        pe.get("Receive"),
+        pe.get("Pay"),
+        refunded,
+        settled,
+    )
 
 
 @frappe.whitelist()

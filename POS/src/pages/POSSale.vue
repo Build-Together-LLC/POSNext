@@ -774,7 +774,7 @@ import { session } from "@/data/session"
 import { useUserData } from "@/data/user"
 import { parseError } from "@/utils/errorHandler"
 import { offlineWorker } from "@/utils/offline/workerClient"
-import { markInvoicePrinted, printInvoiceByName, printInvoiceWithProfileFormat } from "@/utils/printInvoice"
+import { markDraftPrinted, markInvoicePrinted, printInvoiceByName, printInvoiceWithProfileFormat } from "@/utils/printInvoice"
 import { Button, Dialog, createResource } from "frappe-ui"
 import { call } from "@/utils/apiWrapper"
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
@@ -2471,32 +2471,60 @@ async function handlePrintInvoice(invoiceData, onPrintedCallback) {
 
 		// Only update status after a successful print operation, not merely when clicked
 		if (printResult !== false && invoiceName) {
+			const isDraft = Boolean(
+				invoiceData &&
+					typeof invoiceData === "object" &&
+					(invoiceData.docstatus === 0 ||
+						invoiceData.status === "Draft" ||
+						invoiceData.is_draft),
+			)
+
 			let markResult = null
 			try {
-				markResult = await markInvoicePrinted(invoiceName)
+				markResult = isDraft
+					? await markDraftPrinted({
+							...invoiceData,
+							invoice_name: invoiceData.invoice_name || invoiceName,
+							draft_id: invoiceData.draft_id || invoiceName,
+					  })
+					: await markInvoicePrinted(invoiceName)
 			} catch (err) {
 				log.warn("Error marking invoice as printed on server:", err)
 			}
 
 			if (markResult && markResult.success) {
-				// Update in local invoice history
-				const target = invoiceHistoryData.value.find((inv) => inv.name === invoiceName)
-				if (target) {
-					target.is_doc_printed = "Yes"
-				}
+				if (isDraft) {
+					const newDraftCount =
+						markResult.draft_print_count || (invoiceData.draft_print_count || 0) + 1
+					if (invoiceData && typeof invoiceData === "object") {
+						invoiceData.is_draft_printed = "Yes"
+						invoiceData.draft_print_count = newDraftCount
+					}
+				} else {
+					// Update in local invoice history
+					const target = invoiceHistoryData.value.find((inv) => inv.name === invoiceName)
+					const newCount = markResult.doc_print_count || ((target?.doc_print_count || 0) + 1)
+					if (target) {
+						target.is_doc_printed = "Yes"
+						target.doc_print_count = newCount
+					}
 
-				// Also update the invoice object passed if reactive
-				if (invoiceData && typeof invoiceData === "object") {
-					invoiceData.is_doc_printed = "Yes"
+					// Also update the invoice object passed if reactive
+					if (invoiceData && typeof invoiceData === "object") {
+						invoiceData.is_doc_printed = "Yes"
+						invoiceData.doc_print_count = newCount
+					}
 				}
 
 				// Run callback if provided (e.g. from dialogs)
 				if (typeof onPrintedCallback === "function") {
-					onPrintedCallback()
+					onPrintedCallback(markResult)
 				}
 			} else {
 				showWarning(
-					__("Invoice printed, but failed to update printed status on server.")
+					isDraft
+						? __("Draft printed, but failed to update printed status on server.")
+						: __("Invoice printed, but failed to update printed status on server.")
 				)
 			}
 		}
