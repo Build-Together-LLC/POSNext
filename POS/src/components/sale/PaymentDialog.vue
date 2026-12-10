@@ -4,6 +4,15 @@
 			<div class="flex flex-col gap-4">
 				<!-- INFORMATION SECTION (TOP) -->
 
+				<BillPaymentSummary
+					v-if="billSummary"
+					:bill-total="billSummary.billTotal"
+					:outstanding="billSummary.outstanding"
+					:net-balance="billSummary.netBalance"
+					:paying="totalPaid"
+					:currency="currency"
+				/>
+
 				<!-- Payment Summary Card -->
 				<div class="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-xl p-4 border border-blue-100">
 					<div class="flex justify-between items-start mb-3">
@@ -678,6 +687,7 @@
 </template>
 
 <script setup>
+import BillPaymentSummary from "@/components/sale/BillPaymentSummary.vue"
 import { usePOSSettingsStore } from "@/stores/posSettings"
 import { formatCurrency as formatCurrencyUtil, getCurrencySymbol } from "@/utils/currency"
 import { getPaymentIcon } from "@/utils/payment"
@@ -741,6 +751,10 @@ const props = defineProps({
 	discountAmount: {
 		type: Number,
 		default: 0,
+	},
+	billSummary: {
+		type: Object,
+		default: null,
 	},
 })
 

@@ -874,6 +874,7 @@
 		:currency="currency"
 		:is-offline="false"
 		:allow-partial-payment="true"
+		:bill-summary="selectedBillSummary"
 		@payment-completed="handlePaymentCompleted"
 	/>
 </template>
@@ -881,6 +882,7 @@
 <script setup>
 import InvoiceFilters from "@/components/invoices/InvoiceFilters.vue"
 import PaymentDialog from "@/components/sale/PaymentDialog.vue"
+import { useCustomerBalance } from "@/composables/useCustomerBalance"
 import { useEditLock } from "@/composables/useEditLock"
 import { useInvoiceFilters } from "@/composables/useInvoiceFilters"
 import { useInvoiceFiltersStore } from "@/stores/invoiceFilters"
@@ -1196,6 +1198,16 @@ const unpaidSummary = ref({
 })
 const selectedInvoice = ref(null)
 const showPaymentDialog = ref(false)
+const { netBalance, loadBalance } = useCustomerBalance()
+const selectedBillSummary = computed(() =>
+	selectedInvoice.value
+		? {
+				billTotal: selectedInvoice.value.grand_total,
+				outstanding: selectedInvoice.value.outstanding_amount,
+				netBalance: netBalance.value,
+			}
+		: null,
+)
 
 const filteredUnpaidInvoices = computed(() =>
 	filterUnpaidInvoices(unpaidInvoices.value, unpaidFilter.value),
@@ -1438,6 +1450,7 @@ async function selectInvoiceForPayment(invoice) {
 	}
 
 	selectedInvoice.value = invoice
+	loadBalance(invoice.customer, props.company)
 	showPaymentDialog.value = true
 }
 
