@@ -170,10 +170,19 @@
 										</Button>
 									</div>
 								</div>
+								<div class="mb-3">
+									<input
+										v-model="returnItemFilter"
+										type="text"
+										:placeholder="__('Search items by name or code...')"
+										@keydown.esc.stop="returnItemFilter = ''"
+										class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+									/>
+								</div>
 								<div class="flex flex-col gap-2 max-h-96 overflow-y-auto pe-2">
 									<div
-										v-for="(item, index) in returnItems"
-										:key="index"
+										v-for="item in filteredReturnItems"
+										:key="item.row_key"
 										@click="toggleItemSelection(item)"
 										:class="[
 											'bg-white border rounded-xl p-4 transition-all duration-200 cursor-pointer',
@@ -350,6 +359,9 @@
 								</div>
 								<p v-if="returnItems.length === 0" class="text-center py-8 text-gray-500">
 									{{ __('No items available for return') }}
+								</p>
+								<p v-else-if="filteredReturnItems.length === 0" class="text-center py-8 text-gray-500">
+									{{ __('No items match "{0}"', [returnItemFilter]) }}
 								</p>
 							</div>
 
@@ -670,6 +682,7 @@ const enableRounding = ref(true)
 const round2 = (val) => Number(Number(val || 0).toFixed(2))
 const invoiceList = ref([])
 const invoiceListFilter = ref("")
+const returnItemFilter = ref("")
 const submitError = ref("")
 const isSubmitting = ref(false)
 const errorDialog = reactive({
@@ -759,14 +772,16 @@ const fetchInvoiceResource = createResource({
 
 			originalInvoice.value = data
 			// Map server 'qty' to 'quantity' for internal consistency
-			returnItems.value = availableItems.map((item) => ({
+			returnItems.value = availableItems.map((item, index) => ({
 				...item,
+				row_key: item.name || `${item.item_code}-${index}`, // stable key: the list is filtered by search
 				quantity: item.qty, // Standardize to 'quantity' from server's 'qty'
 				selected: false,
 				return_qty: item.qty, // This will be the remaining qty after previous returns
 				original_qty: item.original_qty || item.qty, // Track original quantity
 				stock_quality: "Good", // Good | Bad — "Bad" routes the return to the POS Profile's bad-stock warehouse (taraknath validate hook)
 			}))
+			returnItemFilter.value = ""
 			returnItems.value.forEach(normalizeItemQty)
 
 			// Track payment amounts from original invoice
@@ -1069,6 +1084,16 @@ const filteredInvoiceList = computed(() => {
 	)
 })
 
+// Every typed word must appear in the item name or item code, in any order.
+const filteredReturnItems = computed(() => {
+	const words = returnItemFilter.value.toLowerCase().split(/\s+/).filter(Boolean)
+	if (!words.length) return returnItems.value
+	return returnItems.value.filter((item) => {
+		const text = `${item.item_name || ""} ${item.item_code || ""}`.toLowerCase()
+		return words.every((word) => text.includes(word))
+	})
+})
+
 // Auto-populate the single payment row with the refund target. Watching refundTarget means
 // this also re-fires when Round Off is toggled, keeping the payment in sync with the summary.
 watch(refundTarget, (target) => {
@@ -1236,6 +1261,7 @@ function closeReturnModal() {
 	// Reset return items when closing
 	originalInvoice.value = null
 	returnItems.value = []
+	returnItemFilter.value = ""
 	returnReason.value = ""
 	refundPayments.value = []
 	submitError.value = ""
@@ -1245,15 +1271,16 @@ function closeReturnModal() {
 	originalOutstandingAmount.value = 0
 }
 
+// Select All / Clear All act on the items currently shown, so a search narrows them.
 function selectAllItems() {
-	returnItems.value.forEach((item) => {
+	filteredReturnItems.value.forEach((item) => {
 		item.selected = true
 		item.return_qty = item.quantity // Set to full quantity
 	})
 }
 
 function deselectAllItems() {
-	returnItems.value.forEach((item) => {
+	filteredReturnItems.value.forEach((item) => {
 		item.selected = false
 	})
 }
@@ -1269,8 +1296,10 @@ function handleKeyboardShortcuts(e) {
 	// Only handle shortcuts when return modal is visible
 	if (!returnModal.visible) return
 
-	// Ctrl+A or Cmd+A: Select all items
+	// Ctrl+A or Cmd+A: Select all items (inside a text box it keeps selecting the text)
 	if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+		const tag = e.target?.tagName
+		if (tag === 'INPUT' || tag === 'TEXTAREA') return
 		e.preventDefault()
 		selectAllItems()
 	}
@@ -1333,6 +1362,7 @@ async function handleCreateReturn() {
 function resetForm() {
 	originalInvoice.value = null
 	returnItems.value = []
+	returnItemFilter.value = ""
 	returnReason.value = ""
 	refundPayments.value = []
 	invoiceList.value = []
