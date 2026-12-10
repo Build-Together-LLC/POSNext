@@ -1,3 +1,4 @@
+import { newRequestId } from "@/utils/requestId"
 import {
 	clearAllDrafts,
 	deleteDraft,
@@ -376,6 +377,12 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 				// Update the bound Sales Invoice rather than holding a duplicate.
 				if (boundInvoice) {
 					payload.name = boundInvoice
+				} else {
+					const requestId =
+						cartStore.getOrCreateHoldRequestId?.() || orderLossStore.sessionId
+					if (requestId) {
+						payload.client_request_id = requestId
+					}
 				}
 
 				savedDraft = await saveServerDraft(payload)
@@ -592,7 +599,12 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 	 * @returns {Promise<{promoted: number, failed: number}>}
 	 */
 	async function flushOfflineDrafts({ includeFailed = false } = {}) {
-		if (flushingOfflineDrafts || isOffline() || !cartStore.posProfile) {
+		if (
+			flushingOfflineDrafts ||
+			isSavingDraft.value ||
+			isOffline() ||
+			!cartStore.posProfile
+		) {
 			return { promoted: 0, failed: 0 }
 		}
 
@@ -623,9 +635,21 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 				if (paidOffline.has(boundInvoiceName(draft))) continue
 
 				try {
-					const savedDraft = await saveServerDraft(
-						buildServerPayloadFromDraft(draft),
-					)
+					const serverPayload = buildServerPayloadFromDraft(draft)
+					if (!serverPayload.name) {
+						// One ID per local draft, kept on the draft: a retry after a lost
+						// response reuses it (so the server returns the same invoice),
+						// while another till's draft can never share it.
+						let requestId = draft.client_request_id
+						if (!requestId) {
+							requestId = newRequestId()
+							await updateDraft(draft.draft_id, { client_request_id: requestId }).catch(
+								() => {},
+							)
+						}
+						serverPayload.client_request_id = requestId
+					}
+					const savedDraft = await saveServerDraft(serverPayload)
 
 					// The cart may be sitting on this very draft - move its binding to
 					// the invoice so the next hold updates it instead of duplicating.

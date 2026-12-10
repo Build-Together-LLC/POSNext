@@ -4,6 +4,7 @@ import { usePOSOffersStore } from "@/stores/posOffers"
 import { usePOSSettingsStore } from "@/stores/posSettings"
 import { useStockStore } from "@/stores/stock"
 import { parseError } from "@/utils/errorHandler"
+import { newRequestId } from "@/utils/requestId"
 import {
 	checkStockAvailability,
 	formatStockError,
@@ -76,6 +77,19 @@ export const usePOSCartStore = defineStore("posCart", () => {
 	const { showSuccess, showError, showWarning } = useToast()
 
 	// Computed
+	const holdRequestId = ref(null)
+
+	function getOrCreateHoldRequestId() {
+		if (!holdRequestId.value) {
+			holdRequestId.value = newRequestId()
+		}
+		return holdRequestId.value
+	}
+
+	function resetHoldRequestId() {
+		holdRequestId.value = null
+	}
+
 	const itemCount = computed(() => invoiceItems.value.length)
 	const isEmpty = computed(() => invoiceItems.value.length === 0)
 	const hasCustomer = computed(() => !!customer.value)
@@ -191,6 +205,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		appliedCoupon.value = null
 		dismissedOfferCodes.value = new Set()
 		currentDraftId.value = null
+		holdRequestId.value = null
 		lastPricedCartSignature = ""
 
 		// This sale is over. Whatever it failed to sell is written now, under the
@@ -1238,6 +1253,9 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		heldInvoiceName,
 		heldInvoiceModified,
 		offersRecalcInProgress,
+		holdRequestId,
+		getOrCreateHoldRequestId,
+		resetHoldRequestId,
 		// Computed
 		itemCount,
 		isEmpty,
