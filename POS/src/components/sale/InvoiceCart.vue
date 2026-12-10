@@ -1006,7 +1006,6 @@
  * IMPORTS
  * ============================================================================
  */
-import { cacheOffers, getCachedOffers } from "@/utils/offline/cache"
 import { usePOSCartStore } from "@/stores/posCart"
 import { usePOSOffersStore } from "@/stores/posOffers"
 import { usePOSOrderLossStore } from "@/stores/orderLoss"
@@ -1233,19 +1232,9 @@ const offersResource = createResource({
 	onSuccess(data) {
 		const offers = data?.message || data || []
 		offersStore.setAvailableOffers(offers)
-		const customer = props.customer?.name || props.customer || ""
-		if (props.posProfile && customer) {
-			cacheOffers(props.posProfile, customer, offers).catch(() => {})
-		}
 	},
 	onError(error) {
 		console.error("Error loading offers:", error)
-		const customer = props.customer?.name || props.customer || ""
-		if (isOffline() && props.posProfile && customer) {
-			getCachedOffers(props.posProfile, customer)
-				.then((cached) => offersStore.setAvailableOffers(cached))
-				.catch(() => {})
-		}
 	},
 })
 
@@ -1264,20 +1253,9 @@ function refreshOffers() {
 	// customer group would remain eligible and could be auto-applied.
 	offersStore.clearOffers()
 
-	if (!customer || !props.posProfile) return
-
-	if (isOffline()) {
-		getCachedOffers(props.posProfile, customer)
-			.then((cached) => {
-				offersStore.setAvailableOffers(cached || [])
-			})
-			.catch(() => {
-				offersStore.setAvailableOffers([])
-			})
-		return
+	if (customer && props.posProfile && !isOffline()) {
+		offersResource.reload()
 	}
-
-	offersResource.reload()
 }
 
 function handleHoldOrder() {

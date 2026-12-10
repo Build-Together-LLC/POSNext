@@ -424,59 +424,5 @@ export async function getCachedPaymentMethods(posProfile) {
 	}
 }
 
-/**
- * Cache promotional offers / pricing rules for offline use.
- * Stores both per-(posProfile, customer) and a profile-level fallback so
- * non-customer-specific rules still apply if the cashier switches customers offline.
- *
- * @param {string} posProfile
- * @param {string} customer
- * @param {Array} offers
- */
-export async function cacheOffers(posProfile, customer, offers = []) {
-	if (!posProfile || !Array.isArray(offers)) return
-	try {
-		const sanitized = JSON.parse(JSON.stringify(offers))
-		if (customer) {
-			await setSetting(`offers:${posProfile}:${customer}`, sanitized)
-		}
-		await setSetting(`offers:${posProfile}:__latest__`, sanitized)
-	} catch (error) {
-		console.error("Error caching offers:", error)
-	}
-}
-
-/**
- * Retrieve cached promotional offers / pricing rules for offline use.
- *
- * @param {string} posProfile
- * @param {string} customer
- * @returns {Promise<Array>}
- */
-export async function getCachedOffers(posProfile, customer) {
-	if (!posProfile) return []
-	try {
-		if (customer) {
-			const exact = await getSetting(`offers:${posProfile}:${customer}`, null)
-			if (Array.isArray(exact)) return exact
-		}
-
-		const fallback = await getSetting(`offers:${posProfile}:__latest__`, [])
-		if (!Array.isArray(fallback)) return []
-
-		// When falling back across customers, exclude rules targeted at a different customer
-		return fallback.filter((offer) => {
-			if (!offer?.applicable_for) return true
-			if (offer.applicable_for === "Customer") {
-				return Boolean(customer && offer.customer === customer)
-			}
-			return false
-		})
-	} catch (error) {
-		console.error("Error getting cached offers:", error)
-		return []
-	}
-}
-
 // Initialize cache on import
 initMemoryCache()

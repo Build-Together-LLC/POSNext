@@ -4,7 +4,6 @@ import { usePOSOffersStore } from "@/stores/posOffers"
 import { usePOSSettingsStore } from "@/stores/posSettings"
 import { useStockStore } from "@/stores/stock"
 import { parseError } from "@/utils/errorHandler"
-import { isOffline } from "@/utils/offline"
 import {
 	checkStockAvailability,
 	formatStockError,
@@ -422,37 +421,6 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 		dismissedOfferCodes.value.delete(offerCode)
 
-		if (isOffline()) {
-			if (offer.offer !== "Item Price") {
-				showWarning(__("Free-item offers require an internet connection."))
-				offersDialogRef?.resetApplyingState()
-				return false
-			}
-
-			offersStore.updateCartSnapshot(buildCartSnapshot())
-			const { eligible } = offersStore.checkOfferEligibility(offer)
-			if (!eligible) {
-				showWarning(__("Your cart doesn't meet the requirements for this offer."))
-				offersDialogRef?.resetApplyingState()
-				return false
-			}
-
-			suppressOfferReapply.value = true
-			const applied = applyOffersLocally([offer], {
-				source: "manual",
-				pending: false,
-				setPricingRules: true,
-			})
-			if (!applied.codes.has(offerCode)) {
-				showWarning(__("Your cart doesn't meet the requirements for this offer."))
-				offersDialogRef?.resetApplyingState()
-				return false
-			}
-
-			lastPricedCartSignature = getCartSignature()
-			return true
-		}
-
 		try {
 			const invoiceData = buildInvoiceDataForOffers(currentProfile)
 			const offerNames = [...new Set([...existingCodes, offerCode])]
@@ -554,143 +522,66 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 	function getLocalOfferDiscount(offer) {
 		if (!offer || offer.offer !== "Item Price") return null
-		const discountType = offer.discount_type || "Discount Percentage"
-
-		if (discountType === "Discount Percentage") {
-			const percentage = Number.parseFloat(offer.discount_percentage) || 0
-			if (percentage <= 0 || percentage > 100) return null
-			return { type: "percentage", discount_percentage: percentage }
+		if (!offer.apply_on || offer.apply_on === "Transaction") return null
+		if (offer.discount_type && offer.discount_type !== "Discount Percentage") {
+			return null
 		}
 
-		if (discountType === "Discount Amount") {
-			const amount = Number.parseFloat(offer.discount_amount) || 0
-			if (amount <= 0) return null
-			return { type: "amount", discount_amount: amount }
-		}
+		const percentage = Number.parseFloat(offer.discount_percentage) || 0
+		if (percentage <= 0 || percentage > 100) return null
 
-		if (discountType === "Rate") {
-			const rate = Number.parseFloat(offer.rate) || 0
-			if (rate <= 0) return null
-			return { type: "rate", rate }
-		}
-
-		return null
+		return { discount_percentage: percentage }
 	}
 
-	function computeLineDiscount(item, local) {
-		const qty = item.quantity || 1
-		const baseRate = item.price_list_rate || item.rate || 0
-		const baseAmount = qty * baseRate
 
-		if (local.type === "percentage") {
-			const pct = local.discount_percentage
-			const currentPct = item.discount_percentage || 0
-			if (pct <= currentPct) return null
-			return { discount_percentage: pct, discount_amount: 0 }
-		}
-
-		if (local.type === "amount") {
-			const amount = Math.min(baseAmount, local.discount_amount * qty)
-			if (amount <= (item.discount_amount || 0)) return null
-			return { discount_percentage: 0, discount_amount: amount }
-		}
-
-		if (local.type === "rate" && baseRate > local.rate) {
-			const amount = (baseRate - local.rate) * qty
-			if (amount <= (item.discount_amount || 0)) return null
-			return { discount_percentage: 0, discount_amount: amount }
-		}
-
-		return null
-	}
-
-	function applyOffersLocally(
-		offers,
-		{ source = "auto", pending = true, setPricingRules = false } = {},
-	) {
+	function applyOffersOptimistically(offers) {
 		const restorePoints = []
 		const codes = new Set()
 		// Offers already on the cart are only re-priced onto new lines - they must
 		// not raise a second chip or a duplicate toast.
 		const alreadyApplied = new Set(getAppliedOfferCodes())
-		let touchedCart = false
 
 		for (const offer of offers) {
 			const local = getLocalOfferDiscount(offer)
 			if (!local) continue
 
+			const scope = offersStore.getOfferScope(offer)
 			let touchedAnyLine = false
 
-			if (offer.apply_on === "Transaction") {
-				if (pending) continue
-				const netSubtotal = Math.max(
-					0,
-					invoiceItems.value.reduce((sum, item) => {
-						const lineBase = (item.quantity || 0) * (item.price_list_rate || item.rate || 0)
-						return sum + Math.max(0, lineBase - (item.discount_amount || 0))
-					}, 0),
-				)
-				let txDiscount = 0
-				if (local.type === "percentage") {
-					txDiscount = (netSubtotal * local.discount_percentage) / 100
-				} else if (local.type === "amount") {
-					txDiscount = Math.min(netSubtotal, local.discount_amount)
-				}
-				if (txDiscount > (additionalDiscount.value || 0)) {
-					additionalDiscount.value = txDiscount
-					touchedAnyLine = true
-					touchedCart = true
-				}
-			} else {
-				const scope = offersStore.getOfferScope(offer)
+			for (const line of scope.lines) {
+				const item = invoiceItems.value[line.index]
+				if (!item || item.manual_discount) continue
+				// Never stack onto a line another rule already discounts - which
+				// rule wins is ERPNext's call, so leave those to the server.
+				if (item.pricing_rules && item.pricing_rules.length > 0) continue
+				if ((item.discount_percentage || 0) >= local.discount_percentage) continue
 
-				for (const line of scope.lines) {
-					const item = invoiceItems.value[line.index]
-					if (!item || item.manual_discount) continue
-					// Never stack onto a line another rule already discounts - which
-					// rule wins is ERPNext's call, so leave those to the server.
-					if (
-						item.pricing_rules &&
-						item.pricing_rules.length > 0 &&
-						!item.pricing_rules.includes(offer.name)
-					) {
-						continue
-					}
+				restorePoints.push({
+					item,
+					discount_percentage: item.discount_percentage || 0,
+					discount_amount: item.discount_amount || 0,
+					pricing_rules: item.pricing_rules,
+				})
 
-					const nextDiscount = computeLineDiscount(item, local)
-					if (!nextDiscount) continue
-
-					restorePoints.push({
-						item,
-						discount_percentage: item.discount_percentage || 0,
-						discount_amount: item.discount_amount || 0,
-						pricing_rules: item.pricing_rules,
-					})
-
-					item.discount_percentage = nextDiscount.discount_percentage
-					item.discount_amount = nextDiscount.discount_amount
-					if (setPricingRules) {
-						item.pricing_rules = [offer.name]
-					}
-					recalculateItem(item)
-					touchedAnyLine = true
-					touchedCart = true
-				}
+				item.discount_percentage = local.discount_percentage
+				item.discount_amount = 0
+				recalculateItem(item)
+				touchedAnyLine = true
 			}
 
 			if (!touchedAnyLine) continue
-			codes.add(offer.name)
 			if (alreadyApplied.has(offer.name)) continue
 
+			codes.add(offer.name)
 			appliedOffers.value = [
 				...appliedOffers.value.filter((entry) => entry.code !== offer.name),
 				{
 					name: offer.title || offer.name,
 					code: offer.name,
 					offer,
-					source,
+					source: "auto",
 					applied: true,
-					pending,
+					pending: true, // awaiting server confirmation
 					rules: [offer.name],
 					min_qty: offer.min_qty,
 					max_qty: offer.max_qty,
@@ -702,7 +593,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			showSuccess(__('{0} applied successfully', [(offer.title || offer.name)]))
 		}
 
-		if (touchedCart) rebuildIncrementalCache()
+		if (restorePoints.length) rebuildIncrementalCache()
 
 		return {
 			codes,
@@ -724,14 +615,6 @@ export const usePOSCartStore = defineStore("posCart", () => {
 				)
 			},
 		}
-	}
-
-	function applyOffersOptimistically(offers) {
-		return applyOffersLocally(offers, {
-			source: "auto",
-			pending: true,
-			setPricingRules: false,
-		})
 	}
 
 	async function autoApplyEligibleOffers(currentProfile) {
@@ -757,21 +640,6 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		if (newOffers.length === 0 && !needsRepricing) return
 
 		const selectedCodes = [...new Set([...existingCodes, ...newOffers.map((o) => o.name)])]
-
-		if (isOffline()) {
-			if (needsRepricing) {
-				resetPricingRuleDiscounts()
-				removeDiscount()
-			}
-			suppressOfferReapply.value = true
-			applyOffersLocally([...appliedOfferDefs, ...newOffers], {
-				source: "auto",
-				pending: false,
-				setPricingRules: true,
-			})
-			lastPricedCartSignature = cartSignature
-			return
-		}
 
 		// Built before the optimistic pass so the request describes the undiscounted
 		// cart rather than the local guess.
@@ -840,15 +708,6 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			console.error("Error auto-applying offers:", error)
 			optimistic.restore()
 			optimistic.dropChips()
-			if (isOffline()) {
-				suppressOfferReapply.value = true
-				applyOffersLocally([...appliedOfferDefs, ...newOffers], {
-					source: "auto",
-					pending: false,
-					setPricingRules: true,
-				})
-				lastPricedCartSignature = cartSignature
-			}
 		}
 	}
 
@@ -919,19 +778,6 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			// Clear all pricing-rule discounts first so the removed offer's line is
 			// reset; applyServerDiscounts then re-applies only the remaining offers.
 			resetPricingRuleDiscounts()
-
-			if (isOffline()) {
-				removeDiscount()
-				suppressOfferReapply.value = true
-				appliedOffers.value = remainingOffers
-				applyOffersLocally(
-					remainingOffers.map((entry) => entry.offer).filter(Boolean),
-					{ source: "manual", pending: false, setPricingRules: true },
-				)
-				showSuccess(__("Offer has been removed from cart"))
-				offersDialogRef?.resetApplyingState()
-				return true
-			}
 
 			const invoiceData = buildInvoiceDataForOffers(currentProfile)
 
@@ -1031,22 +877,6 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 					// Reset all item rates to original (remove discounts)
 					resetPricingRuleDiscounts()
-				} else if (isOffline()) {
-					const validOfferDefs = appliedOffers.value
-						.filter((entry) => validOfferCodes.includes(entry.code))
-						.map((entry) => entry.offer)
-						.filter(Boolean)
-					suppressOfferReapply.value = true
-					resetPricingRuleDiscounts()
-					removeDiscount()
-					appliedOffers.value = appliedOffers.value.filter((entry) =>
-						validOfferCodes.includes(entry.code),
-					)
-					applyOffersLocally(validOfferDefs, {
-						source: "auto",
-						pending: false,
-						setPricingRules: true,
-					})
 				} else {
 					// Reapply only valid offers
 					const invoiceData = buildInvoiceDataForOffers(currentProfile)
