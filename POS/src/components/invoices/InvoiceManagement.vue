@@ -116,7 +116,7 @@
 												: 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
 										]"
 									>
-										{{ __('Partially Paid ({0})', [unpaidInvoices.filter(inv => inv.status === 'Partly Paid').length]) }}
+										{{ __('Partially Paid ({0})', [filterUnpaidInvoices(unpaidInvoices, 'partial').length]) }}
 									</button>
 									<button
 										@click="unpaidFilter = 'unpaid'"
@@ -127,7 +127,7 @@
 												: 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
 										]"
 									>
-										{{ __('Unpaid ({0})', [unpaidInvoices.filter(inv => inv.status === 'Unpaid').length]) }}
+										{{ __('Unpaid ({0})', [filterUnpaidInvoices(unpaidInvoices, 'unpaid').length]) }}
 									</button>
 									<button
 										@click="unpaidFilter = 'overdue'"
@@ -138,7 +138,7 @@
 												: 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
 										]"
 									>
-										{{ __('Overdue ({0})', [unpaidInvoices.filter(inv => inv.status === 'Overdue').length]) }}
+										{{ __('Overdue ({0})', [filterUnpaidInvoices(unpaidInvoices, 'overdue').length]) }}
 									</button>
 								</div>
 
@@ -151,7 +151,7 @@
 										</div>
 										<div class="text-end">
 											<div class="text-xs text-gray-600">{{ __('{0} invoices', [filteredUnpaidSummary.count]) }}</div>
-											<div class="text-sm text-gray-800 font-semibold mt-1">{{ __('{0} paid', [formatCurrency(filteredUnpaidSummary.total_paid)]) }}</div>
+											<div class="text-sm text-gray-800 font-semibold mt-1">{{ __('{0} paid / adjusted', [formatCurrency(filteredUnpaidSummary.total_paid)]) }}</div>
 										</div>
 									</div>
 								</div>
@@ -185,6 +185,12 @@
 															]"
 														>
 															{{ __(invoice.status) }}
+														</span>
+														<span
+															v-if="isPartlyPaid(invoice) && invoice.status !== 'Partly Paid'"
+															class="px-2 py-0.5 text-xs font-semibold rounded-full bg-blue-100 text-blue-800"
+														>
+															{{ __('Partly Paid') }}
 														</span>
 														<span
 															:class="[
@@ -238,7 +244,7 @@
 													<div class="text-lg font-bold text-gray-900">{{ formatCurrency(invoice.grand_total) }}</div>
 												</div>
 												<div class="text-center p-3 bg-green-50 rounded-lg border border-green-100">
-													<div class="text-xs text-gray-600 mb-1">{{ __('Paid') }}</div>
+													<div class="text-xs text-gray-600 mb-1">{{ __('Paid / Adjusted') }}</div>
 													<div class="text-lg font-bold text-green-600">{{ formatCurrency(invoice.paid_amount) }}</div>
 												</div>
 												<div class="text-center p-3 bg-orange-50 rounded-lg border border-orange-100">
@@ -880,6 +886,7 @@ import { useInvoiceFilters } from "@/composables/useInvoiceFilters"
 import { useInvoiceFiltersStore } from "@/stores/invoiceFilters"
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
 import { getInvoiceStatusColor } from "@/utils/invoice"
+import { filterUnpaidInvoices, isPartlyPaid } from "@/utils/invoiceBalance"
 import { printDraftReceipt, markDraftPrinted } from "@/utils/printInvoice"
 import { usePOSDraftsStore } from "@/stores/posDrafts"
 import { usePOSPermissions } from "@/composables/usePermissions"
@@ -1190,22 +1197,9 @@ const unpaidSummary = ref({
 const selectedInvoice = ref(null)
 const showPaymentDialog = ref(false)
 
-// Filtered unpaid invoices based on payment amounts
-const filteredUnpaidInvoices = computed(() => {
-	if (unpaidFilter.value === "partial") {
-		// Partially paid: status is 'Partly Paid' only
-		return unpaidInvoices.value.filter((inv) => inv.status === 'Partly Paid')
-	}
-	if (unpaidFilter.value === "unpaid") {
-		// Totally unpaid: status is 'Unpaid'
-		return unpaidInvoices.value.filter((inv) => inv.status === 'Unpaid')
-	}
-	if (unpaidFilter.value === "overdue") {
-		// Overdue: invoice status is Overdue
-		return unpaidInvoices.value.filter((inv) => inv.status === 'Overdue')
-	}
-	return unpaidInvoices.value // "all"
-})
+const filteredUnpaidInvoices = computed(() =>
+	filterUnpaidInvoices(unpaidInvoices.value, unpaidFilter.value),
+)
 
 // Filtered summary based on selected filter
 const filteredUnpaidSummary = computed(() => {
