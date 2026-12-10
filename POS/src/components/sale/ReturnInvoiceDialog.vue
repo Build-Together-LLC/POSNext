@@ -378,19 +378,9 @@
 								<!-- Partially Paid Invoice Notice -->
 								<div v-if="isPartiallyPaid && !isOriginalCreditSale" class="bg-blue-50 rounded-xl p-4 border border-blue-200 mb-4 text-start">
 									<h4 class="text-sm font-bold text-blue-900 mb-1">{{ __('Partially Paid Invoice') }}</h4>
-									<p class="text-xs text-blue-800 mb-2">
+									<p class="text-xs text-blue-800">
 										{{ __('This invoice was partially paid. The full return value is refunded up to the amount already received; any remainder adjusts the outstanding balance.') }}
 									</p>
-									<div class="flex flex-col gap-1 text-xs">
-										<div class="flex justify-between items-center">
-											<span class="text-blue-700">{{ __('Cash Refund:') }}</span>
-											<span class="font-bold text-blue-900">{{ formatCurrency(maxRefundableAmount) }}</span>
-										</div>
-										<div v-if="creditAdjustmentAmount > 0" class="flex justify-between items-center">
-											<span class="text-blue-700">{{ __('Credit Adjustment:') }}</span>
-											<span class="font-bold text-blue-900">{{ formatCurrency(creditAdjustmentAmount) }}</span>
-										</div>
-									</div>
 								</div>
 
 								<!-- Regular Payment Methods (only for non-credit sales) -->
@@ -560,6 +550,15 @@
 								</div>
 							</div>
 
+							<ReturnOutcome
+								v-if="selectedItems.length > 0"
+								:return-total="returnValue"
+								:refund="isOriginalCreditSale ? 0 : refundTarget"
+								:outstanding="originalOutstandingAmount"
+								:net-balance="netBalance"
+								:currency="currency"
+							/>
+
 							<!-- Return Reason -->
 							<div v-if="selectedItems.length > 0">
 								<label class="block text-sm font-medium text-gray-700 mb-2 text-start">
@@ -626,6 +625,8 @@
 </template>
 
 <script setup>
+import ReturnOutcome from "@/components/sale/ReturnOutcome.vue"
+import { useCustomerBalance } from "@/composables/useCustomerBalance"
 import { useToast } from "@/composables/useToast"
 import { getPaymentIcon } from "@/utils/payment"
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
@@ -703,6 +704,7 @@ const isPartiallyPaid = ref(false)
 const originalPaidAmount = ref(0)
 const refundableBalance = ref(0)
 const originalOutstandingAmount = ref(0)
+const { netBalance, loadBalance, clearBalance } = useCustomerBalance()
 
 // Resource for loading invoices (only those with items available for return).
 
@@ -800,6 +802,7 @@ const fetchInvoiceResource = createResource({
 
 			// Partially paid: some cash received and an amount still outstanding
 			isPartiallyPaid.value = originalPaidAmount.value > 0 && originalOutstandingAmount.value > 0
+			loadBalance(data.customer, data.company)
 
 			// Load payment methods if not already loaded
 			if (paymentMethods.value.length === 0 && props.posProfile) {
@@ -1019,6 +1022,10 @@ const refundRoundingAdjustment = computed(() =>
 const showPartialBreakdown = computed(() => isPartiallyPaid.value && !isOriginalCreditSale.value)
 const summaryRefundLabel = computed(() => showPartialBreakdown.value ? 'Cash Refund:' : 'Refund Amount:')
 const summaryRefundAmount = computed(() => refundTarget.value)
+
+const returnValue = computed(() =>
+	round2(enableRounding.value ? Math.round(returnTotal.value) : returnTotal.value),
+)
 
 // RTL-aware style for payment select dropdown
 const paymentSelectStyle = computed(() => ({
@@ -1265,6 +1272,7 @@ function closeReturnModal() {
 	submitError.value = ""
 	isOriginalCreditSale.value = false
 	isPartiallyPaid.value = false
+	clearBalance()
 	originalPaidAmount.value = 0
 	originalOutstandingAmount.value = 0
 }
@@ -1372,6 +1380,7 @@ function resetForm() {
 	errorDialog.message = ""
 	isOriginalCreditSale.value = false
 	isPartiallyPaid.value = false
+	clearBalance()
 	originalPaidAmount.value = 0
 	originalOutstandingAmount.value = 0
 }
