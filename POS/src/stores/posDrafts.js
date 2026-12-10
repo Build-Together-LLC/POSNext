@@ -1,3 +1,4 @@
+import { newRequestId } from "@/utils/requestId"
 import {
 	clearAllDrafts,
 	deleteDraft,
@@ -635,8 +636,18 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 
 				try {
 					const serverPayload = buildServerPayloadFromDraft(draft)
-					if (!serverPayload.name && draft.draft_id) {
-						serverPayload.client_request_id = `offline-${draft.draft_id}`
+					if (!serverPayload.name) {
+						// One ID per local draft, kept on the draft: a retry after a lost
+						// response reuses it (so the server returns the same invoice),
+						// while another till's draft can never share it.
+						let requestId = draft.client_request_id
+						if (!requestId) {
+							requestId = newRequestId()
+							await updateDraft(draft.draft_id, { client_request_id: requestId }).catch(
+								() => {},
+							)
+						}
+						serverPayload.client_request_id = requestId
 					}
 					const savedDraft = await saveServerDraft(serverPayload)
 

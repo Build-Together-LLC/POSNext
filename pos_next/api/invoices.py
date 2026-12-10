@@ -1877,11 +1877,16 @@ def _save_new_pos_draft_idempotent(data, client_request_id):
     lock_key = f"pos_next:hold_draft:{frappe.session.user}:{client_request_id}:lock"
     with frappe.cache().lock(lock_key, timeout=15):
         if frappe.db.has_column("Sales Invoice", "posa_hold_request_id"):
+            # This request's DB snapshot began before it waited for the lock, so it
+            # cannot see a draft another request committed meanwhile - and that is
+            # exactly the retry we must find. End the (read-only) transaction first.
+            # A plain read follows: a locking read here (for_update) deadlocks two
+            # tills holding at the same time, because it gap-locks the index.
+            frappe.db.commit()  # nosemgrep: frappe-manual-commit
             existing_name = frappe.db.get_value(
                 "Sales Invoice",
                 {"posa_hold_request_id": client_request_id, "docstatus": 0},
                 "name",
-                for_update=True,
             )
             if existing_name:
                 data["name"] = existing_name
@@ -1889,7 +1894,8 @@ def _save_new_pos_draft_idempotent(data, client_request_id):
                 data["posa_hold_request_id"] = client_request_id
 
         saved = update_invoice(json.dumps(data, default=str))
-        frappe.db.commit()
+        # Commit before the lock is released, so a waiting retry finds this draft.
+        frappe.db.commit()  # nosemgrep: frappe-manual-commit
         return saved.get("name")
 
 

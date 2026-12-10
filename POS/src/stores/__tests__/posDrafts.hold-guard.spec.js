@@ -156,4 +156,41 @@ describe("posDrafts hold double-save guard", () => {
 			}),
 		)
 	})
+
+	describe("offline flush request IDs", () => {
+		const offlineDraft = (draftId, extra = {}) => ({
+			draft_id: draftId,
+			pos_profile: "Main",
+			customer: { name: "CUST-001" },
+			items: [{ item_code: "ITEM-001", quantity: 1, rate: 50 }],
+			...extra,
+		})
+
+		async function flushWith(drafts) {
+			const draftManager = await import("@/utils/draftManager")
+			draftManager.getAllDrafts.mockResolvedValue(drafts)
+			draftManager.updateDraft.mockResolvedValue({})
+			draftManager.deleteDraft.mockResolvedValue(undefined)
+			mockSaveServerDraft.mockResolvedValue({ draft_id: "SINV-9", invoice_name: "SINV-9" })
+			return usePOSDraftsStore().flushOfflineDrafts()
+		}
+
+		it("gives drafts with the same timestamp ID on different tills different request IDs", async () => {
+			await flushWith([offlineDraft("101226120000")])
+			await flushWith([offlineDraft("101226120000")])
+
+			const [first, second] = mockSaveServerDraft.mock.calls.map(([p]) => p.client_request_id)
+			expect(first).toBeTruthy()
+			expect(second).toBeTruthy()
+			expect(first).not.toBe(second)
+		})
+
+		it("reuses the stored request ID when the same draft is retried", async () => {
+			await flushWith([offlineDraft("101226120000", { client_request_id: "stored-req-1" })])
+
+			expect(mockSaveServerDraft).toHaveBeenCalledWith(
+				expect.objectContaining({ client_request_id: "stored-req-1" }),
+			)
+		})
+	})
 })

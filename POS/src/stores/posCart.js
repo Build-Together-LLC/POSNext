@@ -4,6 +4,7 @@ import { usePOSOffersStore } from "@/stores/posOffers"
 import { usePOSSettingsStore } from "@/stores/posSettings"
 import { useStockStore } from "@/stores/stock"
 import { parseError } from "@/utils/errorHandler"
+import { newRequestId } from "@/utils/requestId"
 import {
 	checkStockAvailability,
 	formatStockError,
@@ -80,9 +81,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 	function getOrCreateHoldRequestId() {
 		if (!holdRequestId.value) {
-			holdRequestId.value =
-				globalThis.crypto?.randomUUID?.() ||
-				`hold-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+			holdRequestId.value = newRequestId()
 		}
 		return holdRequestId.value
 	}
