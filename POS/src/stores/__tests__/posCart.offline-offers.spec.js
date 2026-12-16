@@ -33,8 +33,19 @@ vi.mock("@/composables/useToast", () => ({
 }))
 
 let offlineFlag = true
+const offlineSubscribers = new Set()
+
 vi.mock("@/utils/offline", () => ({
 	isOffline: () => offlineFlag,
+}))
+
+vi.mock("@/utils/offline/offlineState", () => ({
+	offlineState: {
+		subscribe: (cb) => {
+			offlineSubscribers.add(cb)
+			return () => offlineSubscribers.delete(cb)
+		},
+	},
 }))
 
 vi.mock("@/stores/posSettings", () => ({
@@ -65,6 +76,7 @@ describe("posCart offline pricing rule application", () => {
 		setActivePinia(createPinia())
 		vi.clearAllMocks()
 		offlineFlag = true
+		offlineSubscribers.clear()
 		globalThis.__ = (text, args) =>
 			(args || []).reduce((acc, arg, i) => acc.replaceAll(`{${i}}`, String(arg)), text)
 	})
@@ -114,6 +126,7 @@ describe("posCart offline pricing rule application", () => {
 		expect(cartStore.invoiceItems[0].pricing_rules).toEqual(["PR-PCT-10"])
 		expect(cartStore.appliedOffers).toHaveLength(1)
 		expect(cartStore.appliedOffers[0].code).toBe("PR-PCT-10")
+		expect(cartStore.appliedOffers[0].pending).toBe(true)
 	})
 
 	it("auto-applies per-unit Discount Amount pricing rule in offline mode", async () => {
@@ -221,5 +234,73 @@ describe("posCart offline pricing rule application", () => {
 		expect(txApplied).toBe(true)
 		expect(cartStore.additionalDiscount).toBe(16)
 		expect(mockSubmit).not.toHaveBeenCalled()
+	})
+
+	it("marks offline offers pending and re-prices against server on reconnect", async () => {
+		const offersStore = usePOSOffersStore()
+		const cartStore = usePOSCartStore()
+
+		cartStore.posProfile = "Main"
+		cartStore.customer = { name: "CUST-001" }
+		cartStore.invoiceItems = [
+			{
+				item_code: "ITEM-001",
+				item_name: "Item 1",
+				item_group: "All Item Groups",
+				quantity: 2,
+				rate: 100,
+				price_list_rate: 100,
+				uom: "Nos",
+				stock_uom: "Nos",
+				discount_percentage: 0,
+				discount_amount: 0,
+			},
+		]
+
+		offersStore.setAvailableOffers([
+			{
+				name: "PR-PCT-10",
+				title: "10% Off Item 1",
+				apply_on: "Item Code",
+				offer: "Item Price",
+				auto: 1,
+				coupon_based: 0,
+				discount_type: "Discount Percentage",
+				discount_percentage: 10,
+				eligible_items: ["ITEM-001"],
+				eligible_item_groups: [],
+				eligible_brands: [],
+			},
+		])
+		await nextTick()
+		await nextTick()
+
+		expect(cartStore.appliedOffers[0].pending).toBe(true)
+		expect(mockSubmit).not.toHaveBeenCalled()
+
+		mockSubmit.mockResolvedValue({
+			items: [
+				{
+					item_code: "ITEM-001",
+					discount_percentage: 15,
+					discount_amount: 30,
+					pricing_rules: ["PR-PCT-10"],
+				},
+			],
+			free_items: [],
+			applied_pricing_rules: ["PR-PCT-10"],
+		})
+
+		offlineFlag = false
+		for (const cb of offlineSubscribers) {
+			cb({ isOffline: false })
+		}
+		await nextTick()
+		await nextTick()
+		await nextTick()
+
+		expect(mockSubmit).toHaveBeenCalled()
+		expect(cartStore.invoiceItems[0].discount_percentage).toBe(15)
+		expect(cartStore.appliedOffers[0].pending).toBe(false)
 	})
 })

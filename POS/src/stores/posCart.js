@@ -5,6 +5,7 @@ import { usePOSSettingsStore } from "@/stores/posSettings"
 import { useStockStore } from "@/stores/stock"
 import { parseError } from "@/utils/errorHandler"
 import { isOffline } from "@/utils/offline"
+import { offlineState } from "@/utils/offline/offlineState"
 import {
 	checkStockAvailability,
 	formatStockError,
@@ -424,8 +425,9 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			suppressOfferReapply.value = true
 			const applied = applyOffersLocally([offer], {
 				source: "manual",
-				pending: false,
+				pending: true,
 				setPricingRules: true,
+				allowTransaction: true,
 			})
 			if (!applied.codes.has(offerCode)) {
 				showWarning(__("Your cart doesn't meet the requirements for this offer."))
@@ -590,7 +592,12 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 	function applyOffersLocally(
 		offers,
-		{ source = "auto", pending = true, setPricingRules = false } = {},
+		{
+			source = "auto",
+			pending = true,
+			setPricingRules = false,
+			allowTransaction = false,
+		} = {},
 	) {
 		const restorePoints = []
 		const codes = new Set()
@@ -606,7 +613,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			let touchedAnyLine = false
 
 			if (offer.apply_on === "Transaction") {
-				if (pending) continue
+				if (!allowTransaction) continue
 				const netSubtotal = Math.max(
 					0,
 					invoiceItems.value.reduce((sum, item) => {
@@ -715,6 +722,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			source: "auto",
 			pending: true,
 			setPricingRules: false,
+			allowTransaction: false,
 		})
 	}
 
@@ -750,8 +758,9 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			suppressOfferReapply.value = true
 			applyOffersLocally([...appliedOfferDefs, ...newOffers], {
 				source: "auto",
-				pending: false,
+				pending: true,
 				setPricingRules: true,
+				allowTransaction: true,
 			})
 			lastPricedCartSignature = cartSignature
 			return
@@ -828,8 +837,9 @@ export const usePOSCartStore = defineStore("posCart", () => {
 				suppressOfferReapply.value = true
 				applyOffersLocally([...appliedOfferDefs, ...newOffers], {
 					source: "auto",
-					pending: false,
+					pending: true,
 					setPricingRules: true,
+					allowTransaction: true,
 				})
 				lastPricedCartSignature = cartSignature
 			}
@@ -910,7 +920,12 @@ export const usePOSCartStore = defineStore("posCart", () => {
 				appliedOffers.value = remainingOffers
 				applyOffersLocally(
 					remainingOffers.map((entry) => entry.offer).filter(Boolean),
-					{ source: "manual", pending: false, setPricingRules: true },
+					{
+						source: "manual",
+						pending: true,
+						setPricingRules: true,
+						allowTransaction: true,
+					},
 				)
 				showSuccess(__("Offer has been removed from cart"))
 				offersDialogRef?.resetApplyingState()
@@ -1028,8 +1043,9 @@ export const usePOSCartStore = defineStore("posCart", () => {
 					)
 					applyOffersLocally(validOfferDefs, {
 						source: "auto",
-						pending: false,
+						pending: true,
 						setPricingRules: true,
+						allowTransaction: true,
 					})
 				} else {
 					// Reapply only valid offers
@@ -1381,6 +1397,63 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			await runAutoApply()
 		},
 	)
+
+	async function repricePendingOffersOnReconnect() {
+		if (isOffline() || !posProfile.value || invoiceItems.value.length === 0) return
+
+		const hasPending = appliedOffers.value.some((entry) => entry.pending)
+		if (!hasPending && !settingsStore.autoApplyOffers) return
+
+		const currentCodes = getAppliedOfferCodes()
+		lastPricedCartSignature = ""
+
+		if (currentCodes.length > 0) {
+			try {
+				const hadTxPending = appliedOffers.value.some(
+					(entry) => entry.pending && entry.offer?.apply_on === "Transaction",
+				)
+				resetPricingRuleDiscounts()
+				if (hadTxPending) {
+					removeDiscount()
+				}
+
+				const invoiceData = buildInvoiceDataForOffers(buildCurrentProfile())
+				const response = await applyOffersResource.submit({
+					invoice_data: invoiceData,
+					selected_offers: currentCodes,
+				})
+
+				const { items: responseItems, freeItems, appliedRules } =
+					parseOfferResponse(response, currentCodes)
+
+				suppressOfferReapply.value = true
+				applyServerDiscounts(responseItems)
+				processFreeItems(freeItems)
+				filterActiveOffers(appliedRules)
+
+				appliedOffers.value = appliedOffers.value.map((entry) => ({
+					...entry,
+					pending: false,
+				}))
+				lastPricedCartSignature = getCartSignature()
+			} catch (error) {
+				console.error("Error repricing pending offers on reconnect:", error)
+			}
+		}
+
+		await runAutoApply()
+	}
+
+	let wasOfflineForOffers = isOffline()
+	offlineState.subscribe((state) => {
+		const nowOffline = state.isOffline
+		if (wasOfflineForOffers && !nowOffline) {
+			repricePendingOffersOnReconnect().catch((error) =>
+				console.error("Error repricing offers on reconnect:", error),
+			)
+		}
+		wasOfflineForOffers = nowOffline
+	})
 
 	return {
 		// State
