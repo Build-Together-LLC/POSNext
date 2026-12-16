@@ -1872,6 +1872,33 @@ def _get_pos_draft_doc(invoice_name, ptype="read"):
     return doc
 
 
+def _save_new_pos_draft_idempotent(data, client_request_id):
+    """Create or update a draft Sales Invoice once per client_request_id."""
+    lock_key = f"pos_next:hold_draft:{frappe.session.user}:{client_request_id}:lock"
+    with frappe.cache().lock(lock_key, timeout=15):
+        if frappe.db.has_column("Sales Invoice", "posa_hold_request_id"):
+            # This request's DB snapshot began before it waited for the lock, so it
+            # cannot see a draft another request committed meanwhile - and that is
+            # exactly the retry we must find. End the (read-only) transaction first.
+            # A plain read follows: a locking read here (for_update) deadlocks two
+            # tills holding at the same time, because it gap-locks the index.
+            frappe.db.commit()  # nosemgrep: frappe-manual-commit
+            existing_name = frappe.db.get_value(
+                "Sales Invoice",
+                {"posa_hold_request_id": client_request_id, "docstatus": 0},
+                "name",
+            )
+            if existing_name:
+                data["name"] = existing_name
+            else:
+                data["posa_hold_request_id"] = client_request_id
+
+        saved = update_invoice(json.dumps(data, default=str))
+        # Commit before the lock is released, so a waiting retry finds this draft.
+        frappe.db.commit()  # nosemgrep: frappe-manual-commit
+        return saved.get("name")
+
+
 @frappe.whitelist()
 def save_pos_draft(data):
     """Hold the current cart as a server-side Sales Invoice draft (create or update).
@@ -1881,6 +1908,7 @@ def save_pos_draft(data):
     summary rows get_pos_drafts lists).
     """
     data = json.loads(data) if isinstance(data, str) else data
+    client_request_id = data.pop("client_request_id", None)
 
     pos_profile = data.get("pos_profile")
     if not is_server_side_draft_enabled(pos_profile):
@@ -1903,9 +1931,13 @@ def save_pos_draft(data):
     data.setdefault("is_pos", 1)
     data.setdefault("update_stock", 1)
 
-    saved = update_invoice(json.dumps(data, default=str))
+    if client_request_id and not data.get("name"):
+        invoice_name = _save_new_pos_draft_idempotent(data, client_request_id)
+    else:
+        saved = update_invoice(json.dumps(data, default=str))
+        invoice_name = saved.get("name")
 
-    return _serialize_pos_draft(frappe.get_doc("Sales Invoice", saved.get("name")))
+    return _serialize_pos_draft(frappe.get_doc("Sales Invoice", invoice_name))
 
 
 def _pos_draft_filters(pos_profile=None, pos_opening_shift=None, owner=None):

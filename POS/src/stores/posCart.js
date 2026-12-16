@@ -6,6 +6,7 @@ import { useStockStore } from "@/stores/stock"
 import { parseError } from "@/utils/errorHandler"
 import { isOffline } from "@/utils/offline"
 import { offlineState } from "@/utils/offline/offlineState"
+import { newRequestId } from "@/utils/requestId"
 import {
 	checkStockAvailability,
 	formatStockError,
@@ -78,6 +79,19 @@ export const usePOSCartStore = defineStore("posCart", () => {
 	const { showSuccess, showError, showWarning } = useToast()
 
 	// Computed
+	const holdRequestId = ref(null)
+
+	function getOrCreateHoldRequestId() {
+		if (!holdRequestId.value) {
+			holdRequestId.value = newRequestId()
+		}
+		return holdRequestId.value
+	}
+
+	function resetHoldRequestId() {
+		holdRequestId.value = null
+	}
+
 	const itemCount = computed(() => invoiceItems.value.length)
 	const isEmpty = computed(() => invoiceItems.value.length === 0)
 	const hasCustomer = computed(() => !!customer.value)
@@ -193,6 +207,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		appliedCoupon.value = null
 		dismissedOfferCodes.value = new Set()
 		currentDraftId.value = null
+		holdRequestId.value = null
 		lastPricedCartSignature = ""
 
 		// This sale is over. Whatever it failed to sell is written now, under the
@@ -363,7 +378,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		return {
 			items: Array.isArray(payload.items) ? payload.items : [],
 			freeItems: Array.isArray(payload.free_items) ? payload.free_items : [],
-			appliedRules: Array.isArray(payload.applied_pricing_rules) && payload.applied_pricing_rules.length
+			appliedRules: Array.isArray(payload.applied_pricing_rules)
 				? payload.applied_pricing_rules
 				: fallbackRules
 		}
@@ -1389,9 +1404,15 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 			// The offer list itself changed (new customer), so the previous
 			// customer's discounts are cleared before re-evaluating from scratch.
+			const hadTxOffer = appliedOffers.value.some(
+				(entry) => entry.offer?.apply_on === "Transaction",
+			)
 			suppressOfferReapply.value = true
 			appliedOffers.value = []
 			resetPricingRuleDiscounts()
+			if (hadTxOffer && !appliedCoupon.value) {
+				removeDiscount()
+			}
 			processFreeItems([])
 
 			await runAutoApply()
@@ -1408,23 +1429,40 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		lastPricedCartSignature = ""
 
 		if (currentCodes.length > 0) {
+			const requestSignature = getCartSignature()
 			try {
 				const hadTxPending = appliedOffers.value.some(
 					(entry) => entry.pending && entry.offer?.apply_on === "Transaction",
 				)
-				resetPricingRuleDiscounts()
-				if (hadTxPending) {
-					removeDiscount()
+				const invoiceData = buildInvoiceDataForOffers(buildCurrentProfile())
+				invoiceData.items = (invoiceData.items || []).map((item, idx) => {
+					const cartItem = invoiceItems.value[idx]
+					if (cartItem?.manual_discount) return item
+					return { ...item, discount_percentage: 0, discount_amount: 0 }
+				})
+				if (hadTxPending && !appliedCoupon.value) {
+					invoiceData.discount_amount = 0
 				}
 
-				const invoiceData = buildInvoiceDataForOffers(buildCurrentProfile())
 				const response = await applyOffersResource.submit({
 					invoice_data: invoiceData,
 					selected_offers: currentCodes,
 				})
 
+				// Cart changed while the request was in flight (e.g. an item was
+				// replaced): discard the stale response and re-evaluate the new cart.
+				if (getCartSignature() !== requestSignature) {
+					await repricePendingOffersOnReconnect()
+					return
+				}
+
 				const { items: responseItems, freeItems, appliedRules } =
 					parseOfferResponse(response, currentCodes)
+
+				resetPricingRuleDiscounts()
+				if (hadTxPending && !appliedCoupon.value) {
+					removeDiscount()
+				}
 
 				suppressOfferReapply.value = true
 				applyServerDiscounts(responseItems)
@@ -1435,9 +1473,10 @@ export const usePOSCartStore = defineStore("posCart", () => {
 					...entry,
 					pending: false,
 				}))
-				lastPricedCartSignature = getCartSignature()
+				lastPricedCartSignature = requestSignature
 			} catch (error) {
 				console.error("Error repricing pending offers on reconnect:", error)
+				return
 			}
 		}
 
@@ -1481,6 +1520,9 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		heldInvoiceName,
 		heldInvoiceModified,
 		offersRecalcInProgress,
+		holdRequestId,
+		getOrCreateHoldRequestId,
+		resetHoldRequestId,
 		// Computed
 		itemCount,
 		isEmpty,
