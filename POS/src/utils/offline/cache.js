@@ -424,5 +424,81 @@ export async function getCachedPaymentMethods(posProfile) {
 	}
 }
 
+/**
+ * Cache promotional offers / pricing rules for offline use.
+ * Stores both per-(posProfile, customer) and a profile-level fallback so
+ * non-customer-specific rules still apply if the cashier switches customers offline.
+ *
+ * @param {string} posProfile
+ * @param {string} customer
+ * @param {Array} offers
+ */
+export async function cacheOffers(posProfile, customer, offers = []) {
+	if (!posProfile || !Array.isArray(offers)) return
+	try {
+		const sanitized = JSON.parse(JSON.stringify(offers))
+		if (customer) {
+			await setSetting(`offers:${posProfile}:${customer}`, sanitized)
+		}
+		await setSetting(`offers:${posProfile}:__latest__`, sanitized)
+	} catch (error) {
+		console.error("Error caching offers:", error)
+	}
+}
+
+function getLocalDateString() {
+	const now = new Date()
+	const y = now.getFullYear()
+	const m = String(now.getMonth() + 1).padStart(2, "0")
+	const d = String(now.getDate()).padStart(2, "0")
+	return `${y}-${m}-${d}`
+}
+
+function isOfferActiveOnDate(offer, today) {
+	if (!offer) return false
+	const validFrom = offer.valid_from ? String(offer.valid_from).slice(0, 10) : ""
+	const validUpto = offer.valid_upto ? String(offer.valid_upto).slice(0, 10) : ""
+	if (validFrom && today < validFrom) return false
+	if (validUpto && today > validUpto) return false
+	return true
+}
+
+/**
+ * Retrieve cached promotional offers / pricing rules for offline use.
+ * Drops offers whose valid_from / valid_upto window does not include today.
+ *
+ * @param {string} posProfile
+ * @param {string} customer
+ * @returns {Promise<Array>}
+ */
+export async function getCachedOffers(posProfile, customer) {
+	if (!posProfile) return []
+	const today = getLocalDateString()
+	try {
+		if (customer) {
+			const exact = await getSetting(`offers:${posProfile}:${customer}`, null)
+			if (Array.isArray(exact)) {
+				return exact.filter((offer) => isOfferActiveOnDate(offer, today))
+			}
+		}
+
+		const fallback = await getSetting(`offers:${posProfile}:__latest__`, [])
+		if (!Array.isArray(fallback)) return []
+
+		// When falling back across customers, exclude rules targeted at a different customer
+		return fallback.filter((offer) => {
+			if (!isOfferActiveOnDate(offer, today)) return false
+			if (!offer?.applicable_for) return true
+			if (offer.applicable_for === "Customer") {
+				return Boolean(customer && offer.customer === customer)
+			}
+			return false
+		})
+	} catch (error) {
+		console.error("Error getting cached offers:", error)
+		return []
+	}
+}
+
 // Initialize cache on import
 initMemoryCache()
