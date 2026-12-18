@@ -53,6 +53,7 @@ export const translationVersion = ref(0)
 
 /** Default locale when none is configured */
 const FALLBACK_LOCALE = "en"
+const TRANSLATIONS_METHOD = "pos_next.api.localization.get_translations"
 
 /** Options for locale loading behavior */
 type LoadOptions = {
@@ -152,7 +153,7 @@ function applyMessages(messages: Messages) {
  * @returns Translation dictionary or null on failure
  */
 async function requestTranslations() {
-  const messages = await call("frappe.translate.get_app_translations", {})
+  const messages = await call(TRANSLATIONS_METHOD, {})
   return (messages as Messages) || null
 }
 
@@ -203,14 +204,13 @@ async function loadLocale(locale: string, options: LoadOptions = {}) {
  * @param locale - Locale code for logging
  */
 function fallbackFetch(locale?: string) {
-  createResource({
-    url: "frappe.translate.get_app_translations",
+  const resource = createResource({
+    url: TRANSLATIONS_METHOD,
     method: "GET",
     cache: "translations",
-    auto: true,
     transform: (messages: Messages) => applyMessages(messages),
-    onError: () => log.warn(`Failed to load translations for ${locale || FALLBACK_LOCALE}`),
   })
+  resource.fetch().catch(() => log.warn(`Failed to load translations for ${locale || FALLBACK_LOCALE}`))
 }
 
 /**

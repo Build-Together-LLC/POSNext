@@ -392,10 +392,10 @@ export function useInvoice() {
 			if (item.has_serial_no && item.serial_no) {
 				const serialList = item.serial_no.split('\n').filter(s => s.trim())
 
-				if (newQuantity < oldQuantity) {
+				if (finalQuantity < oldQuantity) {
 					// Quantity decreased - return excess serials to cache
-					const serialsToReturn = serialList.slice(newQuantity)
-					const serialsToKeep = serialList.slice(0, newQuantity)
+					const serialsToReturn = serialList.slice(finalQuantity)
+					const serialsToKeep = serialList.slice(0, finalQuantity)
 
 					if (serialsToReturn.length > 0) {
 						serialStore.returnSerials(itemCode, serialsToReturn)

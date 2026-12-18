@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeAll } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createTestingPinia } from "@pinia/testing"
+import { createPinia } from "pinia"
 
 // Frappe injects `__` as a global translation helper at runtime.
 beforeAll(() => {
@@ -75,12 +76,18 @@ const ITEMS = [
  * Mount the cart with the "Require Cart Item Review" POS Setting on (default)
  * or off, via the posSettings store's initial state.
  */
-function mountCart(items = ITEMS, { requireReview = true } = {}) {
+function mountCart(items = ITEMS, { requireReview = true, cartStore, pinia } = {}) {
 	return mount(InvoiceCart, {
-		props: { items, customer: null, appliedOffers: [] },
+		props: {
+			items,
+			customer: null,
+			appliedOffers: [],
+			onUpdateQuantity: cartStore?.updateItemQuantity,
+			onRemoveItem: cartStore?.removeItem,
+		},
 		global: {
 			plugins: [
-				createTestingPinia({
+				pinia || createTestingPinia({
 					createSpy: vi.fn,
 					initialState: {
 						posSettings: {
@@ -112,6 +119,25 @@ const isChecked = (box) => box.attributes("aria-checked") === "true"
 const checkoutButton = (wrapper) =>
 	wrapper.find('[data-test="checkout-button"]')
 const progress = (wrapper) => wrapper.find('[data-test="review-progress"]')
+
+it("increments, decrements and removes only the selected cart line", async () => {
+	const pinia = createPinia()
+	const cartStore = usePOSCartStore(pinia)
+	cartStore.invoiceItems = [
+		{ ...ITEMS[0], line_id: "line-1", is_stock_item: false, quantity: 4 },
+		{ ...ITEMS[0], item_name: "Second price line", line_id: "line-2", is_stock_item: false, quantity: 1 },
+	]
+	const wrapper = mountCart(cartStore.invoiceItems, { cartStore, pinia })
+	const secondLine = wrapper.findAll('[data-test="cart-line"]').find(row => row.text().includes("Second price line"))
+	const increase = secondLine.get('[aria-label="Increase quantity"]')
+	const decrease = secondLine.get('[aria-label="Decrease quantity"]')
+	await increase.trigger("click")
+	expect(cartStore.invoiceItems.map(line => line.quantity)).toEqual([4, 2])
+	await decrease.trigger("click")
+	expect(cartStore.invoiceItems.map(line => line.quantity)).toEqual([4, 1])
+	await decrease.trigger("click")
+	expect(cartStore.invoiceItems.map(line => line.line_id)).toEqual(["line-1"])
+})
 
 describe("InvoiceCart — 'Require Cart Item Review' setting off", () => {
 	it("renders no checkboxes or progress line, and checkout only needs a non-empty cart", async () => {

@@ -259,10 +259,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		}
 	}
 
-	function updateItemQuantity(itemCode, quantity, uom = null, batchNo = undefined) {
-		const item = invoiceItems.value.find((line) =>
-			lineMatches(line, itemCode, uom, batchNo),
-		)
+	function updateItemQuantity(lineRef, quantity, uom = null, batchNo = undefined) {
+		const item = findLine(lineRef, uom, batchNo)
 		if (!item) return
 
 		try {
@@ -272,7 +270,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			return
 		}
 
-		updateInvoiceItemQuantity(itemCode, quantity, uom, batchNo)
+		updateInvoiceItemQuantity(lineRef, quantity, uom, batchNo)
 	}
 
 	function clearCart() {

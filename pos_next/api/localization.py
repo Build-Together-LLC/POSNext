@@ -3,6 +3,13 @@
 # For license information, please see license.txt
 
 import frappe
+from frappe.translate import get_all_translations
+
+
+@frappe.whitelist()
+def get_translations():
+	"""Load translations for the current POS session."""
+	return get_all_translations(frappe.local.lang)
 
 
 @frappe.whitelist()
