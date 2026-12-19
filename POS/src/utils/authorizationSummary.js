@@ -9,7 +9,6 @@ export function buildAuthorizationSummary(state = {}, { formatAmount = formatCur
 	const context = state.context || {};
 	const rows = [];
 
-
 	const action = state.actionLabel || state.action;
 	if (action) {
 		rows.push({ key: "action", label: t("Action"), value: String(action) });
@@ -17,7 +16,19 @@ export function buildAuthorizationSummary(state = {}, { formatAmount = formatCur
 
 	const amount = Number.parseFloat(context.amount);
 	if (Number.isFinite(amount) && amount !== 0) {
-		rows.push({ key: "amount", label: t("Refund Amount"), value: formatAmount(amount) });
+		rows.push({
+			key: "amount",
+			label: context.amountLabel ? t(context.amountLabel) : t("Refund Amount"),
+			value: formatAmount(amount, context.currency),
+		});
+	}
+
+	if (context.journal_entry) {
+		rows.push({
+			key: "journal_entry",
+			label: t("Journal Entry"),
+			value: String(context.journal_entry),
+		});
 	}
 
 	if (context.return_against) {

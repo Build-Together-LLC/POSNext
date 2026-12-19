@@ -1,5 +1,5 @@
 import { useShift, shiftState } from "@/composables/useShift";
-import { DEFAULT_CURRENCY, DEFAULT_LOCALE } from "@/utils/currency";
+import { DEFAULT_CURRENCY, formatTime } from "@/utils/currency";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 
@@ -17,7 +17,7 @@ export const usePOSShiftStore = defineStore("posShift", () => {
 	const profileCurrency = computed(() => currentProfile.value?.currency || DEFAULT_CURRENCY);
 	/** Company.default_currency — basis for POS expense amounts and shift limits. */
 	const companyCurrency = computed(
-		() => shiftState.value.company?.default_currency || profileCurrency.value,
+		() => shiftState.value.company?.default_currency || profileCurrency.value
 	);
 	const profileWarehouse = computed(() => currentProfile.value?.warehouse);
 	const profileCompany = computed(() => currentProfile.value?.company);
@@ -27,10 +27,10 @@ export const usePOSShiftStore = defineStore("posShift", () => {
 	const writeOffCostCenter = computed(() => currentProfile.value?.write_off_cost_center);
 	const writeOffLimit = computed(() => currentProfile.value?.write_off_limit || 0);
 	const allowPosExpense = computed(
-		() => Number(currentProfile.value?.posa_allow_pos_expense || 0) === 1,
+		() => Number(currentProfile.value?.posa_allow_pos_expense || 0) === 1
 	);
 	const maximumExpenseAmount = computed(
-		() => Number.parseFloat(currentProfile.value?.posa_maximum_expense_amount) || 0,
+		() => Number.parseFloat(currentProfile.value?.posa_maximum_expense_amount) || 0
 	);
 
 	// Actions
@@ -73,7 +73,7 @@ export const usePOSShiftStore = defineStore("posShift", () => {
 
 	function updateCurrentTime() {
 		const now = new Date();
-		currentTime.value = now.toLocaleTimeString(DEFAULT_LOCALE, { hour12: false });
+		currentTime.value = formatTime(now);
 	}
 
 	function startTimers() {

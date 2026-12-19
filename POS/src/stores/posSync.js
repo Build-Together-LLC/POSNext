@@ -109,7 +109,7 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 
 	/** Combined pending invoices + expenses for header badge */
 	const totalPendingCount = computed(
-		() => pendingInvoicesCount.value + pendingExpensesCount.value,
+		() => pendingInvoicesCount.value + pendingExpensesCount.value
 	);
 
 	const hasPendingExpenses = computed(() => pendingExpensesCount.value > 0);
@@ -399,26 +399,27 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 				log.error("Failed to load sales persons", error);
 			}
 
-			// Seed expense dialog cache whenever a shift is open. Server rejects if
-			// POS expense is disabled on the profile.
-			if (posOpeningShift) {
+			// Seed expense dialog cache when a shift is open and the profile allows POS expenses
+			if (posOpeningShift && Number(currentProfile.posa_allow_pos_expense || 0) === 1) {
 				try {
 					const expenseDialogData = await call(
 						"pos_next.api.expenses.get_expense_dialog_data",
 						{
 							pos_profile: currentProfile.name,
 							pos_opening_shift: posOpeningShift,
-						},
+						}
 					);
 					if (expenseDialogData) {
 						const ok = await cacheExpenseDialogData(
 							currentProfile.name,
 							posOpeningShift,
-							JSON.parse(JSON.stringify(expenseDialogData)),
+							JSON.parse(JSON.stringify(expenseDialogData))
 						);
 						if (ok) {
 							log.success(
-								`Cached expense dialog data (${expenseDialogData.expense_accounts?.length || 0} accounts)`,
+								`Cached expense dialog data (${
+									expenseDialogData.expense_accounts?.length || 0
+								} accounts)`
 							);
 						} else {
 							log.warn("Expense dialog cache write failed");

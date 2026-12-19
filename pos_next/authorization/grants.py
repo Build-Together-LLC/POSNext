@@ -43,7 +43,6 @@ def _read(key: bytes) -> dict | None:
 
 
 def ttl_seconds() -> int:
-
 	try:
 		minutes = cint(frappe.get_cached_doc(SETTINGS_DOCTYPE).get("grant_ttl_minutes"))
 	except Exception:
@@ -53,7 +52,6 @@ def ttl_seconds() -> int:
 
 
 def _write(key: bytes, grant: dict) -> None:
-
 	frappe.cache().set(key, pickle.dumps(grant), ex=ttl_seconds())
 
 
@@ -109,6 +107,23 @@ def consume(token: str, action_name: str, binding: dict, reference: str | None =
 	_write(key, grant)
 
 	return grant
+
+
+def release(token: str, reference: str | None) -> None:
+	"""Un-pin a grant from ``reference`` after the authorized action failed.
+
+	Used by callers that spend a grant and then fail (e.g. a cancel that throws), so the
+	approver does not have to approve again and the grant is not stuck to a reference that
+	never completed. Only the reference that holds the pin can release it.
+	"""
+	if not token:
+		return
+
+	key = _key(token)
+	grant = _read(key)
+	if grant and grant.get("consumed_by") is not None and grant.get("consumed_by") == reference:
+		grant["consumed_by"] = None
+		_write(key, grant)
 
 
 def revoke(token: str) -> None:
