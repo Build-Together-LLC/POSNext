@@ -319,7 +319,7 @@
     "type": "Link"
    }
   ],
-  "modified": "2025-11-03 12:30:00",
+  "modified": "2026-11-24 12:00:00",
   "module": "POS Next",
   "name": "POSNext",
   "number_cards": [],
@@ -518,6 +518,7 @@
     "url": null
    }
   ],
+  "standard": 1,
   "title": "POSNext"
  }
 ]

@@ -226,6 +226,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 						)
 					}
 					if (settingsStore.shouldRecordOrderLoss() && !settingsStore.shouldEnforceStockValidation()) {
+						options = { ...options, ordered_qty: qty }
 						qty = availableQty
 					}
 				}

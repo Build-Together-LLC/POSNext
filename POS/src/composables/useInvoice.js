@@ -6,6 +6,7 @@ import { useSerialNumberStore } from "@/stores/serialNumber"
 import { usePOSSettingsStore } from "@/stores/posSettings"
 import { useStockStore } from "@/stores/stock"
 import { useToast } from "@/composables/useToast"
+import { useEditLock } from "@/composables/useEditLock"
 
 // Monotonic within the tab; line ids only have to be unique inside one cart.
 let lineIdCounter = 0
@@ -115,11 +116,6 @@ export function useInvoice() {
 		makeParams({ pos_profile }) {
 			return { pos_profile }
 		},
-		auto: false,
-	})
-
-	const cleanupDraftsResource = createResource({
-		url: "pos_next.api.invoices.cleanup_old_drafts",
 		auto: false,
 	})
 
@@ -233,6 +229,12 @@ export function useInvoice() {
 					)
 
 		if (existingItem) {
+			if (options.ordered_qty !== undefined && options.ordered_qty !== null) {
+				existingItem.ordered_qty = Math.max(
+					existingItem.ordered_qty || 0,
+					options.ordered_qty,
+				)
+			}
 			// For serial items, merge the serial numbers
 			if (existingItem.has_serial_no && item.serial_no) {
 				const existingSerials = existingItem.serial_no
@@ -251,18 +253,22 @@ export function useInvoice() {
 
 			rebuildIncrementalCache()
 		} else {
+			if (quantity <= 0 && options.skipShortfallPrompt) {
+				return
+			}
+			const itemRate = hasRequestedRate ? requestedRate : (sourceItem.rate || sourceItem.price_list_rate || 0)
 			const newItem = {
 				line_id: nextLineId(),
 				item_code: item.item_code,
 				item_name: item.item_name,
-				rate: sourceItem.rate || sourceItem.price_list_rate || 0,
-				price_list_rate: sourceItem.price_list_rate || sourceItem.rate || 0,
+				rate: itemRate,
+				price_list_rate: options.price_list_rate || itemRate,
 				quantity: quantity,
-				ordered_qty: null,
+				ordered_qty: options.ordered_qty ?? null,
 				discount_amount: 0,
 				discount_percentage: 0,
 				tax_amount: 0,
-				amount: quantity * (sourceItem.rate || sourceItem.price_list_rate || 0),
+				amount: quantity * itemRate,
 				stock_qty: item.stock_qty || 0,
 				image: item.image,
 				uom: item.uom || item.stock_uom,
@@ -311,6 +317,9 @@ export function useInvoice() {
 		// second line that the cashier did not ask to remove.
 		invoiceItems.value = invoiceItems.value.filter((i) => i !== itemToRemove)
 		rebuildIncrementalCache()
+		if (!invoiceItems.value.some((item) => lineMatches(item, itemToRemove.item_code, itemToRemove.uom, itemToRemove.batch_no))) {
+			orderLossStore.removeShortfall(itemToRemove)
+		}
 	}
 
 	/**
@@ -365,7 +374,7 @@ export function useInvoice() {
 							console.warn("Loss of order: could not capture shortfall", error)
 						}
 						const clamped = Math.max(0, Math.floor(maxAvailable))
-						finalQuantity = clamped > 0 ? clamped : 1
+						finalQuantity = clamped
 					} else {
 						item.ordered_qty = null
 						const { showError } = useToast()
@@ -717,7 +726,9 @@ export function useInvoice() {
 		 * Returns array of errors if stock is insufficient
 		 */
 		// Use toRaw() to ensure we get current, non-reactive values (prevents stale cached quantities)
-		const rawItems = toRaw(invoiceItems.value)
+		const rawItems = toRaw(invoiceItems.value).filter(
+			(item) => (Number(item.quantity) || 0) > 0,
+		)
 
 		const items = rawItems.map((item) => ({
 			item_code: item.item_code,
@@ -758,7 +769,9 @@ export function useInvoice() {
 		includeSalesTeam = true,
 	} = {}) {
 		// Use toRaw() to ensure we get current, non-reactive values (prevents stale cached quantities)
-		const rawItems = toRaw(invoiceItems.value)
+		const rawItems = toRaw(invoiceItems.value).filter(
+			(item) => (Number(item.quantity) || 0) > 0,
+		)
 		const rawPayments = toRaw(payments.value)
 		const rawSalesTeam = toRaw(salesTeam.value)
 
@@ -889,7 +902,8 @@ export function useInvoice() {
 			}
 
 			// Keeps the cart current for a retry after a submit that fails on stock.
-			trackSavedInvoice(invoiceDoc)
+			heldInvoiceName.value = invoiceDoc.name
+			heldInvoiceModified.value = invoiceDoc.modified || null
 
 			const submitData = {
 				change_amount:
@@ -1008,6 +1022,10 @@ export function useInvoice() {
 	 * If a POS Profile is active and has a default customer, it will be pre-selected.
 	 */
 	function resetInvoice() {
+		try {
+			useEditLock().release()
+		} catch (_) {}
+
 		invoiceItems.value = []
 		payments.value = []
 		additionalDiscount.value = 0
@@ -1030,6 +1048,10 @@ export function useInvoice() {
 	 * If a POS Profile is active and has a default customer, it will be pre-selected.
 	 */
 	async function clearCart() {
+		try {
+			await useEditLock().release()
+		} catch (_) {}
+
 		// Return all serial numbers back to cache before clearing
 		for (const item of invoiceItems.value) {
 			if (item.has_serial_no && item.serial_no) {
@@ -1052,20 +1074,6 @@ export function useInvoice() {
 
 		// Set default customer from POS Profile if available
 		setDefaultCustomer()
-
-		// Cleanup old draft invoices (older than 1 hour) in background
-		// Skip if offline to avoid network errors
-		if (!isOffline()) {
-			try {
-				await cleanupDraftsResource.submit({
-					pos_profile: posProfile.value,
-					max_age_hours: 1,
-				})
-			} catch (error) {
-				// Silent fail - don't block cart clearing
-				console.warn("Failed to cleanup old drafts:", error)
-			}
-		}
 	}
 
 	async function loadTaxRules(profileName, posSettings = null) {

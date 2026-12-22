@@ -37,34 +37,72 @@
 					<div
 						v-for="draft in filteredDrafts"
 						:key="draft.draft_id"
-						class="bg-white border border-gray-200 rounded-lg p-3 hover:border-blue-400 transition-all cursor-pointer"
-						@click="$emit('load-draft', draft)"
+						:class="[
+							'bg-white border rounded-lg p-3 transition-all',
+							draft.is_locked && !draft.is_locked_by_me
+								? 'border-red-200 bg-red-50/20 cursor-not-allowed opacity-90'
+								: 'border-gray-200 hover:border-blue-400 cursor-pointer'
+						]"
+						@click="handleSelectDraft(draft)"
 					>
-						<div class="flex items-start justify-between mb-2">
-							<div class="flex-1">
-								<h4 class="text-sm font-semibold text-gray-900">
-									{{ draft.draft_id }}
-								</h4>
-								<p v-if="draft.customer" class="text-xs text-gray-500 mt-0.5">
+						<div class="flex items-start justify-between gap-2 mb-2">
+							<div class="flex-1 min-w-0">
+								<div class="flex items-center gap-2 flex-wrap">
+									<h4 class="text-sm font-semibold text-gray-900 truncate">
+										{{ draft.draft_id }}
+									</h4>
+									<span
+										v-if="draft.is_locked && !draft.is_locked_by_me"
+										class="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded-full shrink-0"
+										:title="draft.locked_by ? __('Locked by {0}', [draft.locked_by]) : __('Locked by another user')"
+									>
+										<svg class="w-3 h-3 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+										</svg>
+										<span>{{ __('Locked') }}</span>
+									</span>
+									<span
+										:class="[
+											'inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-semibold rounded-full shrink-0',
+											draft.is_draft_printed === 'Yes'
+												? 'bg-green-100 text-green-800'
+												: 'bg-gray-100 text-gray-700'
+										]"
+									>
+										<svg v-if="draft.is_draft_printed === 'Yes'" class="w-3.5 h-3.5 text-green-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/>
+										</svg>
+										<span>{{ __('Is Draft Printed: {0}', [draft.is_draft_printed === 'Yes' ? __('Yes') : __('No')]) }}</span>
+										<span
+											v-if="draft.is_draft_printed === 'Yes' && (draft.draft_print_count || 1) > 0"
+											class="inline-flex items-center justify-center min-w-4.5 h-4.5 px-1.5 rounded-full bg-green-600 text-white text-[10px] font-bold shadow-sm shrink-0"
+										>
+											{{ draft.draft_print_count || 1 }}
+										</span>
+									</span>
+								</div>
+								<p v-if="draft.customer" class="text-sm sm:text-base font-bold sm:font-bold text-gray-900 mt-0.5 break-words">
 									{{ __('Customer: {0}', [(draft.customer?.customer_name || draft.customer?.name || draft.customer)]) }}
 								</p>
 								<p class="text-xs text-gray-400 mt-0.5">
 									{{ formatDateTime(draft.created_at) }}
 								</p>
 							</div>
-							<div class="flex items-center gap-1">
+							<div class="flex items-center gap-1.5 shrink-0 ms-2">
 								<button
 									@click.stop="handlePrintDraft(draft)"
-									class="text-gray-400 hover:text-blue-600 transition-colors p-1"
+									class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-bold sm:font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-200 rounded-lg transition-colors shadow-sm"
 									:title="__('Print draft')"
 								>
-									<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/>
 									</svg>
+									<span>{{ __('Print') }}</span>
 								</button>
 								<button
+									v-if="canDeleteDrafts"
 									@click.stop="handleDeleteDraft(draft.draft_id)"
-									class="text-gray-400 hover:text-red-600 transition-colors p-1"
+									class="text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors p-1.5 rounded-lg shrink-0"
 									:title="__('Delete draft')"
 								>
 									<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -109,7 +147,7 @@
 		<template #actions>
 			<div class="flex justify-between items-center w-full">
 				<Button
-					v-if="drafts.length > 0"
+					v-if="drafts.length > 0 && canDeleteDrafts"
 					variant="subtle"
 					theme="red"
 					@click="showClearAllDialog = true"
@@ -174,18 +212,30 @@
 
 <script setup>
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
-import { openDraftPrintWindow, printDraftReceipt } from "@/utils/printInvoice"
+import { markDraftPrinted, openDraftPrintWindow, printDraftReceipt } from "@/utils/printInvoice"
 import { useToast } from "@/composables/useToast"
 import { usePOSDraftsStore } from "@/stores/posDrafts"
+import { usePOSPermissions } from "@/composables/usePermissions"
 import { usePOSShiftStore } from "@/stores/posShift"
 import { Button, Dialog, Input } from "frappe-ui"
 import { computed, onMounted, ref, watch } from "vue"
 
-const { showError } = useToast()
+const { showError, showLocked, showWarning } = useToast()
 const shiftStore = usePOSShiftStore()
 // Reading through the store keeps this dialog agnostic of where drafts live -
 // IndexedDB or server-side Sales Invoice drafts. It lists both.
 const draftsStore = usePOSDraftsStore()
+const { canDeleteInvoice } = usePOSPermissions()
+const canDeleteDrafts = ref(false)
+
+async function checkDeletePermission() {
+	try {
+		canDeleteDrafts.value = await canDeleteInvoice()
+	} catch (error) {
+		console.error("Error checking delete permission:", error)
+		canDeleteDrafts.value = false
+	}
+}
 
 const props = defineProps({
 	modelValue: Boolean,
@@ -235,6 +285,7 @@ watch(
 		if (val) {
 			draftListFilter.value = ""
 			loadDrafts()
+			checkDeletePermission()
 		}
 	},
 )
@@ -245,6 +296,7 @@ watch(show, (val) => {
 
 onMounted(() => {
 	loadDrafts()
+	checkDeletePermission()
 })
 
 async function loadDrafts() {
@@ -291,7 +343,17 @@ async function handlePrintDraft(draft) {
 			is_draft: true,
 			docstatus: 0,
 		}
-		await printDraftReceipt(invoiceData, printWindow)
+		const printResult = await printDraftReceipt(invoiceData, printWindow)
+		if (printResult !== false) {
+			const markResult = await markDraftPrinted(draft)
+			if (markResult && markResult.success) {
+				draft.is_draft_printed = "Yes"
+				draft.draft_print_count = markResult.draft_print_count || (draft.draft_print_count || 0) + 1
+				emit("drafts-updated")
+			} else {
+				showWarning(__("Draft printed, but failed to update printed status on server."))
+			}
+		}
 	} catch (error) {
 		printWindow.close()
 		console.error("Error printing draft:", error)
@@ -299,12 +361,49 @@ async function handlePrintDraft(draft) {
 	}
 }
 
+function handleSelectDraft(draft) {
+	if (draft.is_locked && !draft.is_locked_by_me) {
+		const holderName = draft.locked_by || __("another user")
+		showLocked(
+			__(
+				"This draft is currently being edited by {0}. Please try again later.",
+				[holderName],
+			),
+			__("Draft Locked"),
+		)
+		return
+	}
+	emit("load-draft", draft)
+}
+
 function handleDeleteDraft(draftId) {
+	if (!canDeleteDrafts.value) {
+		showError(__("You don't have permission to delete draft invoices"))
+		return
+	}
+	const draft = drafts.value.find((d) => d.draft_id === draftId)
+	if (draft?.is_locked && !draft?.is_locked_by_me) {
+		const holderName = draft.locked_by || __("another user")
+		showLocked(
+			__(
+				"This draft is currently being edited by {0}. Please try again later.",
+				[holderName],
+			),
+			__("Draft Locked"),
+		)
+		return
+	}
 	draftToDelete.value = draftId
 	showDeleteDialog.value = true
 }
 
 async function confirmDeleteDraft() {
+	if (!canDeleteDrafts.value) {
+		showError(__("You don't have permission to delete draft invoices"))
+		showDeleteDialog.value = false
+		draftToDelete.value = null
+		return
+	}
 	// The store owns the toast and the list refresh, and routes the delete to
 	// whichever backend this draft lives in.
 	await draftsStore.deleteDraft(draftToDelete.value)
@@ -316,6 +415,11 @@ async function confirmDeleteDraft() {
 }
 
 async function confirmClearAll() {
+	if (!canDeleteDrafts.value) {
+		showError(__("You don't have permission to delete draft invoices"))
+		showClearAllDialog.value = false
+		return
+	}
 	await draftsStore.deleteAllDrafts()
 	showClearAllDialog.value = false
 

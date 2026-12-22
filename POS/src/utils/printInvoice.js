@@ -118,11 +118,11 @@ export async function printDraftReceipt(invoiceData, printWindow = openDraftPrin
  *       "POS Next Receipt" is only the last-resort fallback when the profile has none.
  */
 export async function printInvoice(invoiceData, printFormat = null, letterhead = null) {
-	try {
-		if (!invoiceData || !invoiceData.name) {
-			throw new Error("Invalid invoice data");
-		}
+	if (!invoiceData || !invoiceData.name) {
+		throw new Error("Invalid invoice data");
+	}
 
+	try {
 		const isDraft =
 			invoiceData.is_draft ||
 			invoiceData.docstatus === 0 ||
@@ -189,6 +189,10 @@ export async function printInvoice(invoiceData, printFormat = null, letterhead =
  * @param {number} invoiceData.grand_total - Invoice total amount
  */
 export function printInvoiceCustom(invoiceData, draftWindow = null) {
+	if (!invoiceData) {
+		return false
+	}
+
 	const isDraft =
 		invoiceData.is_draft ||
 		invoiceData.docstatus === 0 ||
@@ -265,7 +269,7 @@ export function printInvoiceCustom(invoiceData, draftWindow = null) {
 						: 0;
 				const qtyDisplay = rawQty % 1 !== 0 ? rawQty : Math.floor(rawQty);
 				const itemPrice = item.price_list_rate || item.custom_mrp || item.rate || "";
-				const nm = (item.item_name || "").slice(0, 17);
+				const nm = item.item_name || "";
 
 				itemRowsHtml += `
 				<div class="itm">
@@ -323,16 +327,16 @@ export function printInvoiceCustom(invoiceData, draftWindow = null) {
             width: 100%; table-layout: fixed; border-collapse: collapse;
             font-size: 9.5px; line-height: 1.2; margin: 0;
         }
-        .r1 td, .r2 td { vertical-align: top; white-space: nowrap; overflow: hidden; }
-        .r1 td.a0, .r2 td.a0 { width: 8%; }
+        .r1 td, .r2 td { vertical-align: top; white-space: normal; word-wrap: break-word; overflow-wrap: break-word; word-break: normal; }
+        .r1 td.a0, .r2 td.a0 { width: 8%; white-space: nowrap; }
         .r2 td.a0 { text-indent: 22px; overflow: visible; }
-        .r1 td.a1 { width: 44%; text-align: center; }
+        .r1 td.a1 { width: 44%; text-align: center; padding: 0 2px; }
         .r1 td.a2 { width: 48%; }
         
         .r2 td.b2 { width: 44%; text-align: center; }
         .r2 td.b3 { width: 26%; }
         .r2 td.b4 { width: 22%; }
-        .hd td { font-size: 8.5px; }
+        .hd td { font-size: 8.5px; white-space: nowrap; }
         .sn { font-size: 7.5px; vertical-align: super; }
         .itm { margin-bottom: 5px; }
         .brand { font-size: 9px; margin: 3px 0 1px; font-weight: bold; }
@@ -816,6 +820,7 @@ ${itemRowsHtml}
 		printWindow.focus();
 		printWindow.print();
 	}, 250);
+	return true;
 }
 
 function formatCurrency(amount) {
@@ -929,4 +934,99 @@ export async function printInvoiceByName(invoiceName, printFormat = null, letter
 		log.error("Error fetching invoice for print:", error);
 		throw error;
 	}
+}
+
+/**
+ * Mark an invoice as printed on the server ("Is Doc Printed" = "Yes").
+ * Called only after a successful print operation.
+ * @param {string} invoiceName - The name of the invoice
+ * @returns {Promise<{success: boolean, error?: any, [key: string]: any}>}
+ */
+export async function markInvoicePrinted(invoiceName) {
+	if (!invoiceName) return { success: false, error: "Invoice name is required" };
+	try {
+		const res = await call("pos_next.api.invoices.mark_invoice_printed", {
+			invoice_name: invoiceName,
+		});
+		const result = res?.message ?? res;
+		if (result && (result.success === true || result.is_doc_printed === "Yes")) {
+			return { success: true, ...result };
+		}
+		return { success: false, error: result?.error || "Failed to mark invoice as printed" };
+	} catch (error) {
+		log.warn("Failed to mark invoice as printed on server:", error);
+		return { success: false, error: error?.message || error };
+	}
+}
+
+/**
+ * Mark a draft invoice as printed on the server and/or in local storage.
+ * Called only after a successful draft print operation.
+ * @param {Object|string} draft - The draft object or draft ID
+ * @returns {Promise<{success: boolean, is_draft_printed: string, draft_print_count: number, [key: string]: any}>}
+ */
+export async function markDraftPrinted(draft) {
+	if (!draft) return { success: false, error: "Draft is required" };
+	const draftId = typeof draft === "string" ? draft : draft.draft_id || draft.name;
+	const invoiceName =
+		typeof draft === "object"
+			? draft.invoice_name || (draft.server_draft ? draft.draft_id : null)
+			: null;
+
+	let serverResult = null;
+	if (invoiceName) {
+		try {
+			const res = await call("pos_next.api.invoices.mark_draft_printed", {
+				invoice_name: invoiceName,
+				draft_id: draftId,
+			});
+			serverResult = res?.message ?? res;
+			if (!serverResult || serverResult.success === false) {
+				return {
+					success: false,
+					error: serverResult?.error || "Failed to mark draft as printed on server",
+				};
+			}
+		} catch (error) {
+			log.warn("Failed to mark draft as printed on server:", error);
+			return { success: false, error: error?.message || error };
+		}
+	}
+
+	const newCount =
+		serverResult?.draft_print_count ||
+		(typeof draft === "object" && draft.draft_print_count
+			? draft.draft_print_count + 1
+			: 1);
+
+	// Update in-memory draft object if provided
+	if (typeof draft === "object") {
+		draft.is_draft_printed = "Yes";
+		draft.draft_print_count = newCount;
+	}
+
+	// Update local draft in IndexedDB if available
+	try {
+		const { updateDraft, getDraftById } = await import("@/utils/draftManager");
+		const existing = await getDraftById(draftId).catch(() => null);
+		if (existing) {
+			const count = (existing.draft_print_count || 0) + 1;
+			await updateDraft(draftId, {
+				is_draft_printed: "Yes",
+				draft_print_count: count,
+			}).catch(() => {});
+			if (typeof draft === "object") {
+				draft.draft_print_count = count;
+			}
+		}
+	} catch (e) {
+		// Ignore local draft update errors in non-browser or mock environments
+	}
+
+	return {
+		success: true,
+		is_draft_printed: "Yes",
+		draft_print_count:
+			(typeof draft === "object" ? draft.draft_print_count : newCount) || newCount,
+	};
 }

@@ -14,7 +14,6 @@ export {
 } from "./offlineState"
 
 export {
-	pingServer,
 	saveOfflineInvoice,
 	getOfflineInvoices,
 	getOfflineInvoiceCount,

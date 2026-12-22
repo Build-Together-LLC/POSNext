@@ -239,6 +239,8 @@
 						:applied-offers="cartStore.appliedOffers"
 						:warehouses="profileWarehouses"
 						:is-saving-draft="isHoldingDraft || draftsStore.isSavingDraft"
+						:current-draft-id="cartStore.currentDraftId"
+						@close-draft="handleCloseDraft"
 						@update-quantity="cartStore.updateItemQuantity"
 						@remove-item="(itemCode, uom, batchNo) => cartStore.removeItem(itemCode, uom, batchNo)"
 						@select-customer="handleCustomerSelected"
@@ -418,6 +420,9 @@
 			:currency="shiftStore.profileCurrency"
 		/>
 
+		<!-- Confirm order loss dialog for 0-stock items -->
+		<OrderLossConfirmDialog :currency="shiftStore.profileCurrency" />
+
 
 		<!-- Generic Item Selection Dialog -->
 		<ItemSelectionDialog
@@ -491,6 +496,7 @@
 		<InvoiceManagement
 			v-model="showInvoiceManagement"
 			:pos-profile="shiftStore.profileName"
+			:company="shiftStore.profileCompany"
 			:currency="shiftStore.profileCurrency"
 			:history-invoices="invoiceHistoryData"
 			:draft-invoices="draftsStore.drafts"
@@ -500,6 +506,14 @@
 			@load-draft="handleLoadDraftFromManagement"
 			@delete-draft="handleDeleteDraft"
 			@refresh-history="loadInvoiceHistoryData"
+		/>
+
+		<!-- POS Reports & Analytics Dialog -->
+		<POSReportsDialog
+			v-model="showReportsDialog"
+			:pos-profile="shiftStore.profileName"
+			:company="shiftStore.profileCompany"
+			@open-settings="showPOSSettings = true"
 		/>
 
 		<!-- Invoice Detail Dialog -->
@@ -752,6 +766,7 @@ import WarehouseAvailabilityDialog from "@/components/sale/WarehouseAvailability
 import POSSettings from "@/components/settings/POSSettings.vue"
 import InvoiceManagement from "@/components/invoices/InvoiceManagement.vue"
 import InvoiceDetailDialog from "@/components/invoices/InvoiceDetailDialog.vue"
+import POSReportsDialog from "@/components/pos/POSReportsDialog.vue"
 import { useRealtimeStock } from "@/composables/useRealtimeStock"
 import { usePOSEvents } from "@/composables/usePOSEvents"
 import { useLocale } from "@/composables/useLocale"
@@ -759,7 +774,7 @@ import { session } from "@/data/session"
 import { useUserData } from "@/data/user"
 import { parseError } from "@/utils/errorHandler"
 import { offlineWorker } from "@/utils/offline/workerClient"
-import { printInvoiceByName, printInvoiceWithProfileFormat } from "@/utils/printInvoice"
+import { markDraftPrinted, markInvoicePrinted, printInvoiceByName, printInvoiceWithProfileFormat } from "@/utils/printInvoice"
 import { Button, Dialog, createResource } from "frappe-ui"
 import { call } from "@/utils/apiWrapper"
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
@@ -799,7 +814,7 @@ const { onStockUpdate } = useRealtimeStock()
 const { onWarehouseChanged, onPricingChanged, onStockPolicyChanged, onSettingsChanged, onSalesOperationsChanged } = usePOSEvents()
 
 // Initialize toast
-const { showSuccess, showError, showWarning } = useToast()
+const { showSuccess, showError, showWarning, showLocked } = useToast()
 
 // Initialize logger
 const log = logger.create('POSSale')
@@ -844,6 +859,9 @@ const showPOSSettings = ref(false)
 
 // Stock Lookup dialog (Products menu)
 const showStockLookup = ref(false)
+
+// Reports dialog (Reports menu)
+const showReportsDialog = ref(false)
 
 // Invoice Management dialog
 const showInvoiceManagement = ref(false)
@@ -1246,6 +1264,9 @@ onUnmounted(() => {
 	})
 	stopResize()
 
+	// Release any active draft lock when navigating away
+	draftsStore.releaseDraftLock().catch?.(() => {})
+
 	// Stop periodic stock sync on unmount
 	offlineWorker.stopStockSync().catch(() => {})
 })
@@ -1444,12 +1465,15 @@ async function handleAddMrpLine(cartItem) {
 }
 
 function handleItemSelected(item, autoAdd = false) {
-	const qty = Math.floor(item.actual_qty ?? item.stock_qty ?? 0)
+	const serverStock = stockStore.server.get(item.item_code)?.qty ?? item.actual_qty ?? item.stock_qty ?? 0
+	const reservedQty = stockStore.reserved.get(item.item_code) || 0
+	const availableQty = serverStock - reservedQty
+	const qty = Math.floor(availableQty)
 
 	if (shouldBlockOutOfStockItem(item, qty)) {
 		if (settingsStore.shouldRecordOrderLoss()) {
 			try {
-				orderLossStore.recordShortfall({
+				orderLossStore.promptShortfall({
 					item,
 					requestedQty: 1,
 					availableQty: 0,
@@ -1554,9 +1578,25 @@ function handleCreateCustomer(searchValue) {
 	uiStore.showCreateCustomerDialog = true
 }
 
-function handleProceedToPayment() {
+async function handleProceedToPayment() {
 	if (cartStore.isEmpty) {
 		showWarning(__("Please add items to cart before proceeding to payment"))
+		return
+	}
+
+	const hasSellableItems = cartStore.invoiceItems.some(
+		(item) => (Number(item.quantity) || 0) > 0,
+	)
+
+	if (!hasSellableItems) {
+		try {
+			await orderLossStore.flush({ force: true })
+			cartStore.clearCart()
+			showSuccess(__("Loss of order recorded successfully"))
+		} catch (error) {
+			console.warn("Could not flush order loss", error)
+			showError(__("Failed to record loss of order"))
+		}
 		return
 	}
 
@@ -1740,7 +1780,8 @@ function handleClearCart() {
 	uiStore.showClearCartDialog = true
 }
 
-function confirmClearCart() {
+async function confirmClearCart() {
+	await draftsStore.releaseDraftLock()
 	cartStore.clearCart()
 	// Reset cart hash when cart is cleared
 	previousCartHash = ""
@@ -1825,11 +1866,11 @@ async function handleOptionSelected(option) {
 			const item = cartStore.pendingItem
 
 			try {
-				// Its own line, even at a rate the cart already holds: the cashier
-				// asked for a second line, not for the first one to grow.
+				// If the item is already present in cart with the same MRP,
+				// merge by increasing quantity; otherwise, a new row will be created for the different MRP.
 				cartStore.addItem(item, qty, false, shiftStore.currentProfile, {
 					rate: option.rate,
-					forceNewLine: true,
+					skipShortfallPrompt: true,
 				})
 				uiStore.showItemSelectionDialog = false
 				cartStore.clearPendingItem()
@@ -1910,8 +1951,27 @@ async function handleSaveDraft() {
 	}
 }
 
+async function handleCloseDraft() {
+	await draftsStore.releaseDraftLock()
+	cartStore.clearCart()
+	previousCartHash = ""
+	showSuccess(__("Draft closed and lock released"))
+}
+
 async function handleLoadDraft(draft) {
 	try {
+		if (draft.is_locked && !draft.is_locked_by_me) {
+			const holderName = draft.locked_by || __("another user")
+			showLocked(
+				__(
+					"This draft is currently being edited by {0}. Please try again later.",
+					[holderName],
+				),
+				__("Draft Locked"),
+			)
+			return
+		}
+
 		// If current cart has items, save it as draft before loading new one
 		if (!cartStore.isEmpty) {
 			const saved = await draftsStore.saveDraftInvoice(
@@ -2379,6 +2439,13 @@ function handleManagementMenuClick(menuItem) {
 	} else if (menuItem === "products") {
 		// Open Stock Lookup dialog in search mode
 		showStockLookup.value = true
+	} else if (menuItem === "reports") {
+		if (!posSettingsStore.enableReportsInPosNext) {
+			showWarning(
+				__('To view reports, please enable the "Enable Reports in POSNext" setting in POS Settings.')
+			)
+		}
+		showReportsDialog.value = true
 	}
 }
 
@@ -2396,7 +2463,7 @@ async function loadInvoiceHistoryData() {
 			limit: 100,
 		})
 
-		invoiceHistoryData.value = result || []
+		invoiceHistoryData.value = Array.isArray(result) ? result : Array.isArray(result?.message) ? result.message : []
 		log.info("Loaded invoice history:", invoiceHistoryData.value.length, "invoices")
 	} catch (error) {
 		log.error("Error loading invoice history:", error)
@@ -2411,13 +2478,76 @@ function handleViewInvoice(invoice) {
 }
 
 // Centralized print handler - uses printInvoice.js utilities
-async function handlePrintInvoice(invoiceData) {
+async function handlePrintInvoice(invoiceData, onPrintedCallback) {
 	try {
+		const invoiceName = invoiceData?.name || (typeof invoiceData === "string" ? invoiceData : null)
+		let printResult = false
+
 		// Both paths resolve the POS Profile print format for submitted invoices
-		if (invoiceData.items && Array.isArray(invoiceData.items)) {
-			await printInvoiceWithProfileFormat(invoiceData)
-		} else {
-			await printInvoiceByName(invoiceData.name)
+		if (invoiceData && invoiceData.items && Array.isArray(invoiceData.items)) {
+			printResult = await printInvoiceWithProfileFormat(invoiceData)
+		} else if (invoiceName) {
+			printResult = await printInvoiceByName(invoiceName)
+		}
+
+		// Only update status after a successful print operation, not merely when clicked
+		if (printResult !== false && invoiceName) {
+			const isDraft = Boolean(
+				invoiceData &&
+					typeof invoiceData === "object" &&
+					(invoiceData.docstatus === 0 ||
+						invoiceData.status === "Draft" ||
+						invoiceData.is_draft),
+			)
+
+			let markResult = null
+			try {
+				markResult = isDraft
+					? await markDraftPrinted({
+							...invoiceData,
+							invoice_name: invoiceData.invoice_name || invoiceName,
+							draft_id: invoiceData.draft_id || invoiceName,
+					  })
+					: await markInvoicePrinted(invoiceName)
+			} catch (err) {
+				log.warn("Error marking invoice as printed on server:", err)
+			}
+
+			if (markResult && markResult.success) {
+				if (isDraft) {
+					const newDraftCount =
+						markResult.draft_print_count || (invoiceData.draft_print_count || 0) + 1
+					if (invoiceData && typeof invoiceData === "object") {
+						invoiceData.is_draft_printed = "Yes"
+						invoiceData.draft_print_count = newDraftCount
+					}
+				} else {
+					// Update in local invoice history
+					const target = invoiceHistoryData.value.find((inv) => inv.name === invoiceName)
+					const newCount = markResult.doc_print_count || ((target?.doc_print_count || 0) + 1)
+					if (target) {
+						target.is_doc_printed = "Yes"
+						target.doc_print_count = newCount
+					}
+
+					// Also update the invoice object passed if reactive
+					if (invoiceData && typeof invoiceData === "object") {
+						invoiceData.is_doc_printed = "Yes"
+						invoiceData.doc_print_count = newCount
+					}
+				}
+
+				// Run callback if provided (e.g. from dialogs)
+				if (typeof onPrintedCallback === "function") {
+					onPrintedCallback(markResult)
+				}
+			} else {
+				showWarning(
+					isDraft
+						? __("Draft printed, but failed to update printed status on server.")
+						: __("Invoice printed, but failed to update printed status on server.")
+				)
+			}
 		}
 	} catch (error) {
 		log.error("Error printing invoice:", error)
@@ -2474,4 +2604,8 @@ function handleTabSwitch(tab) {
 		uiStore.setMobileTab(tab)
 	})
 }
+
+defineExpose({
+	handlePrintInvoice,
+})
 </script>
