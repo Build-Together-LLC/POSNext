@@ -5,18 +5,24 @@ export const cacheItems = async (items, priceList = null) => {
 	try {
 		if (!items || items.length === 0) return;
 
-		// Process items with barcodes
-		const processedItems = items.map((item) => ({
-			...item,
-			barcodes: item.item_barcode
-				? Array.isArray(item.item_barcode)
-					? item.item_barcode.map((b) => b.barcode).filter(Boolean)
-					: [item.item_barcode]
-				: [],
-		}));
+		// Save to items table, keeping cached batch/serial data (server rows don't carry it)
+		await db.transaction("rw", db.items, async () => {
+			const existing = await db.items.bulkGet(items.map((item) => item.item_code));
 
-		// Save to items table
-		await db.items.bulkPut(processedItems);
+			// Process items with barcodes
+			const processedItems = items.map((item, index) => ({
+				batch_no_data: existing[index]?.batch_no_data,
+				serial_no_data: existing[index]?.serial_no_data,
+				...item,
+				barcodes: item.item_barcode
+					? Array.isArray(item.item_barcode)
+						? item.item_barcode.map((b) => b.barcode).filter(Boolean)
+						: [item.item_barcode]
+					: [],
+			}));
+
+			await db.items.bulkPut(processedItems);
+		});
 
 		// Save prices if price list is provided
 		if (priceList) {
@@ -65,10 +71,12 @@ export const searchCachedItems = async (searchTerm, limit = 50) => {
 		// Filter and score items
 		const results = allItems
 			.map((item) => {
-				const searchable = `${item.item_code || ""} ${item.item_name || ""} ${item.description || ""}`.toLowerCase();
+				const searchable = `${item.item_code || ""} ${item.item_name || ""} ${
+					item.description || ""
+				}`.toLowerCase();
 
 				// Word-order independent: all words must appear somewhere
-				if (!searchWords.every(word => searchable.includes(word))) return null;
+				if (!searchWords.every((word) => searchable.includes(word))) return null;
 
 				// Score: prefer exact and prefix matches
 				let score = 0;
@@ -100,6 +108,179 @@ export const getItemByBarcode = async (barcode) => {
 	} catch (error) {
 		console.error("Error getting item by barcode:", error);
 		return null;
+	}
+};
+
+// Get cached variants for a template item
+export const getCachedVariants = async (templateItemCode) => {
+	try {
+		if (!templateItemCode) return [];
+
+		// Query items where variant_of equals the template item code
+		const variants = await db.items.where("variant_of").equals(templateItemCode).toArray();
+
+		return variants;
+	} catch (error) {
+		console.error("Error getting cached variants:", error);
+		return [];
+	}
+};
+
+// Get cached batch data for an item
+export const getCachedBatchData = async (itemCode) => {
+	try {
+		if (!itemCode) return [];
+
+		const item = await db.items.get(itemCode);
+		return item?.batch_no_data || [];
+	} catch (error) {
+		console.error("Error getting cached batch data:", error);
+		return [];
+	}
+};
+
+// Get cached serial number data for an item
+export const getCachedSerialData = async (itemCode) => {
+	try {
+		if (!itemCode) return [];
+
+		const item = await db.items.get(itemCode);
+		return item?.serial_no_data || [];
+	} catch (error) {
+		console.error("Error getting cached serial data:", error);
+		return [];
+	}
+};
+
+export function parseSerialNumbers(serialNumbers) {
+	if (!serialNumbers) return [];
+	return Array.isArray(serialNumbers)
+		? serialNumbers
+		: String(serialNumbers)
+				.split("\n")
+				.map((s) => s.trim())
+				.filter(Boolean);
+}
+
+// Persist batch/serial data for a single cached item (partial updates supported)
+export const persistItemBatchSerialData = async (itemCode, data) => {
+	try {
+		if (!itemCode || !data) return false;
+
+		const update = {};
+		if (data.batch_no_data !== undefined) update.batch_no_data = data.batch_no_data;
+		if (data.serial_no_data !== undefined) update.serial_no_data = data.serial_no_data;
+
+		if (Object.keys(update).length === 0) return false;
+
+		return await db.transaction("rw", db.items, async () => {
+			const item = await db.items.get(itemCode);
+			if (!item) {
+				// Avoid phantom rows (no item_name/barcodes) that blank the product grid
+				return false;
+			}
+
+			await db.items.update(itemCode, update);
+			return true;
+		});
+	} catch (error) {
+		console.error("Error persisting item batch/serial data:", error);
+		return false;
+	}
+};
+
+// Update batch/serial data for items in cache
+export const updateItemBatchSerialData = async (batchSerialDataMap) => {
+	try {
+		if (!batchSerialDataMap || Object.keys(batchSerialDataMap).length === 0) return;
+
+		await db.transaction("rw", db.items, async () => {
+			for (const [itemCode, data] of Object.entries(batchSerialDataMap)) {
+				await persistItemBatchSerialData(itemCode, {
+					batch_no_data: data.batch_no_data || [],
+					serial_no_data: data.serial_no_data || [],
+				});
+			}
+		});
+
+		console.log(`Updated batch/serial data for ${Object.keys(batchSerialDataMap).length} items`);
+		return true;
+	} catch (error) {
+		console.error("Error updating batch/serial data:", error);
+		return false;
+	}
+};
+
+// Remove consumed serial numbers from offline cache
+export const consumeCachedSerials = async (itemCode, serialNumbers) => {
+	try {
+		if (!itemCode) return;
+
+		await db.transaction("rw", db.items, async () => {
+			const item = await db.items.get(itemCode);
+			const serials = item?.serial_no_data || [];
+			if (!serials.length) return;
+
+			const toRemove = new Set(parseSerialNumbers(serialNumbers));
+			const remaining = serials.filter((s) => !toRemove.has(s.serial_no));
+
+			await db.items.update(itemCode, { serial_no_data: remaining });
+		});
+	} catch (error) {
+		console.error("Error consuming cached serials:", error);
+	}
+};
+
+// Deduct a sold batch quantity from offline cache (offline sale committed)
+export const deductCachedBatchQty = async (itemCode, batchNo, qty) => {
+	try {
+		if (!itemCode || !batchNo || !qty) return;
+
+		await db.transaction("rw", db.items, async () => {
+			const item = await db.items.get(itemCode);
+			if (!item?.batch_no_data?.length) return;
+
+			const batch_no_data = item.batch_no_data.map((b) =>
+				b.batch_no === batchNo ? { ...b, batch_qty: Math.max(0, (b.batch_qty || 0) - qty) } : b,
+			);
+			await db.items.update(itemCode, { batch_no_data });
+		});
+	} catch (error) {
+		console.error("Error deducting cached batch qty:", error);
+	}
+};
+
+// Return serial numbers to offline cache (e.g. item removed from cart)
+export const returnCachedSerials = async (itemCode, serialNumbers, warehouse = null) => {
+	try {
+		if (!itemCode) return;
+
+		await db.transaction("rw", db.items, async () => {
+			const item = await db.items.get(itemCode);
+			if (!item) return;
+
+			const serials = item.serial_no_data || [];
+			const toReturn = parseSerialNumbers(serialNumbers);
+			if (!toReturn.length) return;
+
+			const scopedWarehouse = warehouse || serials[0]?.warehouse;
+			if (!scopedWarehouse) return;
+
+			const existing = new Set(serials.map((s) => s.serial_no));
+			const added = toReturn
+				.filter((serialNo) => !existing.has(serialNo))
+				.map((serial_no) => ({ serial_no, warehouse: scopedWarehouse }));
+
+			if (!added.length) return;
+
+			const merged = [...serials, ...added].sort((a, b) =>
+				a.serial_no.localeCompare(b.serial_no, undefined, { numeric: true }),
+			);
+
+			await db.items.update(itemCode, { serial_no_data: merged });
+		});
+	} catch (error) {
+		console.error("Error returning cached serials:", error);
 	}
 };
 
@@ -145,28 +326,24 @@ export const cacheCustomers = async (customers) => {
 
 // Search cached customers
 export const searchCachedCustomers = async (searchTerm, limit = 20) => {
-        try {
-                if (!searchTerm) {
-                        return limit > 0
-                                ? await db.customers.limit(limit).toArray()
-                                : await db.customers.toArray();
-                }
+	try {
+		if (!searchTerm) {
+			return limit > 0 ? await db.customers.limit(limit).toArray() : await db.customers.toArray();
+		}
 
 		const term = searchTerm.toLowerCase();
 
-                const query = db.customers
-                        .where("customer_name")
-                        .startsWithIgnoreCase(term)
-                        .or("mobile_no")
-                        .startsWithIgnoreCase(term)
-                        .or("email_id")
-                        .startsWithIgnoreCase(term)
-                        .or("custom_vehicle_no")
-                        .startsWithIgnoreCase(term);
+		const query = db.customers
+			.where("customer_name")
+			.startsWithIgnoreCase(term)
+			.or("mobile_no")
+			.startsWithIgnoreCase(term)
+			.or("email_id")
+			.startsWithIgnoreCase(term)
+			.or("custom_vehicle_no")
+			.startsWithIgnoreCase(term);
 
-                const results = await (limit > 0
-                        ? query.limit(limit).toArray()
-                        : query.toArray());
+		const results = await (limit > 0 ? query.limit(limit).toArray() : query.toArray());
 
 		return results;
 	} catch (error) {

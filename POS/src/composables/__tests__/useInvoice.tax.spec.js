@@ -4,10 +4,12 @@ vi.mock("frappe-ui", () => ({ createResource: () => ({ submit: vi.fn(), auto: fa
 vi.mock("@/utils/offline", () => ({ isOffline: () => false }))
 vi.mock("@/stores/serialNumber", () => ({ useSerialNumberStore: () => ({ returnSerials: vi.fn() }) }))
 vi.mock("@/stores/posSettings", () => ({
-	usePOSSettingsStore: () => ({ allowMultipleBatchesPerItem: false }),
+	usePOSSettingsStore: () => ({ allowMultipleBatchesPerItem: false, allowsMultipleMrp: () => false }),
 }))
 vi.mock("@/stores/stock", () => ({ useStockStore: () => ({}) }))
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ show: vi.fn() }) }))
+
+vi.mock("@/stores/orderLoss", () => ({ usePOSOrderLossStore: () => ({}) }))
 
 const { useInvoice } = await import("../useInvoice.js")
 

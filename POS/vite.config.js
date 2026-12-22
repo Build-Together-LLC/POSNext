@@ -1,14 +1,21 @@
-import path from "node:path"
-import { promises as fs } from "node:fs"
-import vue from "@vitejs/plugin-vue"
-import frappeui from "frappe-ui/vite"
-import { defineConfig } from "vite"
-import { VitePWA } from "vite-plugin-pwa"
-import { viteStaticCopy } from "vite-plugin-static-copy"
+import path from "node:path";
+import { readFileSync, promises as fs } from "node:fs";
+import vue from "@vitejs/plugin-vue";
+import frappeui from "frappe-ui/vite";
+import { defineConfig } from "vite";
+import { VitePWA } from "vite-plugin-pwa";
+import { viteStaticCopy } from "vite-plugin-static-copy";
 
 // Get build version from environment or use timestamp
-const buildVersion = process.env.POS_NEXT_BUILD_VERSION || Date.now().toString()
-const enableSourceMap = process.env.POS_NEXT_ENABLE_SOURCEMAP === "true"
+const buildVersion = process.env.POS_NEXT_BUILD_VERSION || Date.now().toString();
+let socketIoPort = 9000;
+try {
+	const config = readFileSync(path.resolve(__dirname, "../../../sites/common_site_config.json"), "utf8");
+	socketIoPort = Number(JSON.parse(config).socketio_port) || socketIoPort;
+} catch (error) {
+	if (error.code !== "ENOENT") throw error;
+}
+const enableSourceMap = process.env.POS_NEXT_ENABLE_SOURCEMAP === "true";
 
 /**
  * Vite plugin to write build version to version.json file
@@ -19,8 +26,8 @@ function posNextBuildVersionPlugin(version) {
 		name: "pos-next-build-version",
 		apply: "build",
 		async writeBundle() {
-			const versionFile = path.resolve(__dirname, "../pos_next/public/pos/version.json")
-			await fs.mkdir(path.dirname(versionFile), { recursive: true })
+			const versionFile = path.resolve(__dirname, "../pos_next/public/pos/version.json");
+			await fs.mkdir(path.dirname(versionFile), { recursive: true });
 			await fs.writeFile(
 				versionFile,
 				JSON.stringify(
@@ -37,11 +44,14 @@ function posNextBuildVersionPlugin(version) {
 					2
 				),
 				"utf8"
-			)
-			console.log(`\n✓ Build version written: ${version}`)
+			);
+			console.log(`\n✓ Build version written: ${version}`);
 		},
-	}
+	};
 }
+
+// vite-plugin-pwa instance, captured for the pos-sw-absolute-entries plugin below
+let pwaPlugin;
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -69,7 +79,8 @@ export default defineConfig({
 		}),
 		VitePWA({
 			registerType: "autoUpdate",
-			includeAssets: ["favicon.png", "icon.svg", "icon-maskable.svg"],
+			// Registered from main.js at /pos-sw.js so its scope covers the /pos page
+			injectRegister: false,
 			manifest: {
 				name: "POSNext",
 				short_name: "POSNext",
@@ -78,7 +89,7 @@ export default defineConfig({
 				theme_color: "#4F46E5",
 				background_color: "#ffffff",
 				display: "standalone",
-				scope: "/assets/pos_next/pos/",
+				scope: "/pos",
 				start_url: "/pos",
 				icons: [
 					{
@@ -111,6 +122,10 @@ export default defineConfig({
 				globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2}"],
 				maximumFileSizeToCacheInBytes: 4 * 1024 * 1024, // 3 MB
 				navigateFallback: null,
+				// sw.js is also served from the site root, so precache URLs must be absolute
+				modifyURLPrefix: { "": "/assets/pos_next/pos/" },
+				// Single file: the copy served from the site root has no sibling workbox chunk
+				inlineWorkboxRuntime: true,
 				navigateFallbackDenylist: [/^\/api/, /^\/app/],
 				runtimeCaching: [
 					{
@@ -167,21 +182,8 @@ export default defineConfig({
 							},
 						},
 					},
-					{
-						urlPattern: /\/api\/.*/i,
-						handler: "NetworkFirst",
-						options: {
-							cacheName: "api-cache",
-							networkTimeoutSeconds: 10,
-							expiration: {
-								maxEntries: 100,
-								maxAgeSeconds: 60 * 60 * 24, // 24 hours
-							},
-							cacheableResponse: {
-								statuses: [0, 200],
-							},
-						},
-					},
+					// No /api rule: API calls must reach the server (a cached ping hides being offline);
+					// offline data lives in IndexedDB
 					{
 						urlPattern: ({ request, url }) =>
 							request.mode === "navigate" && url.pathname.startsWith("/pos"),
@@ -189,10 +191,9 @@ export default defineConfig({
 						options: {
 							cacheName: "pos-page-cache",
 							networkTimeoutSeconds: 3,
-							expiration: {
-								maxEntries: 1,
-								maxAgeSeconds: 60 * 60 * 24, // 24 hours
-							},
+							// One entry for every /pos route (offline there is no server to redirect),
+							// kept until the next online load replaces it
+							plugins: [{ cacheKeyWillBeUsed: async () => "/pos/" }],
 						},
 					},
 				],
@@ -205,6 +206,23 @@ export default defineConfig({
 				type: "module",
 			},
 		}),
+		{
+			// vite-plugin-pwa adds the web manifest and manifest icons to the precache
+			// with relative URLs; sw.js is also served from the site root, so make them absolute
+			name: "pos-sw-absolute-entries",
+			configResolved(config) {
+				pwaPlugin = config.plugins.find((p) => p.name === "vite-plugin-pwa");
+			},
+			buildStart() {
+				pwaPlugin?.api?.extendManifestEntries((entries) =>
+					entries.map((entry) =>
+						typeof entry === "string" || entry.url.startsWith("/")
+							? entry
+							: { ...entry, url: `/assets/pos_next/pos/${entry.url}` }
+					)
+				);
+			},
+		},
 	],
 	build: {
 		chunkSizeWarningLimit: 1500,
@@ -229,19 +247,16 @@ export default defineConfig({
 	},
 	define: {
 		__BUILD_VERSION__: JSON.stringify(buildVersion),
+		__POS_SOCKETIO_PORT__: JSON.stringify(socketIoPort),
 	},
 	optimizeDeps: {
-		include: [
-			"feather-icons",
-			"showdown",
-			"highlight.js/lib/core",
-			"interactjs",
-		],
+		include: ["feather-icons", "showdown", "highlight.js/lib/core", "interactjs", "qz-tray"],
 	},
 	// Component specs mount into a DOM; without this vitest runs in node and
 	// every mount() throws "document is not defined".
 	test: {
 		environment: "jsdom",
+		server: { deps: { inline: ["frappe-ui"] } },
 	},
 	server: {
 		allowedHosts: true,
@@ -254,14 +269,13 @@ export default defineConfig({
 				secure: false,
 				cookieDomainRewrite: "localhost",
 				router: (req) => {
-					const site_name = req.headers.host.split(":")[0]
+					const site_name = req.headers.host.split(":")[0];
 					// Support both localhost and 127.0.0.1
-					const isLocalhost =
-						site_name === "localhost" || site_name === "127.0.0.1"
-					const targetHost = isLocalhost ? "127.0.0.1" : site_name
-					return `http://${targetHost}:8000`
+					const isLocalhost = site_name === "localhost" || site_name === "127.0.0.1";
+					const targetHost = isLocalhost ? "127.0.0.1" : site_name;
+					return `http://${targetHost}:8000`;
 				},
 			},
 		},
 	},
-})
+});

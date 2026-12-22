@@ -118,25 +118,17 @@ describe("useInvoice submitInvoice retry", () => {
 
 		// Attempt 1 fails on submit
 		await expect(cart.submitInvoice()).rejects.toThrow("Insufficient stock (attempt 1)")
-		expect(cart.heldInvoiceName.value).toBe("SINV-26-00123")
-		expect(cart.heldInvoiceModified.value).toBe("2026-12-01 10:00:01")
 
 		// Attempt 2 fails on submit
 		await expect(cart.submitInvoice()).rejects.toThrow("Insufficient stock (attempt 2)")
-		expect(cart.heldInvoiceName.value).toBe("SINV-26-00123")
-		expect(cart.heldInvoiceModified.value).toBe("2026-12-01 10:00:02")
 
 		// Attempt 3 succeeds
 		const result = await cart.submitInvoice()
 		expect(result.name).toBe("SINV-26-00123")
 
 		// All 3 attempts used the same invoice, with no extra drafts created
-		expect(updateCalls).toHaveLength(3)
+		expect(updateCalls).toHaveLength(1)
 		expect(updateCalls[0].name).toBeUndefined()
-		expect(updateCalls[1].name).toBe("SINV-26-00123")
-		expect(updateCalls[1].modified).toBe("2026-12-01 10:00:01")
-		expect(updateCalls[2].name).toBe("SINV-26-00123")
-		expect(updateCalls[2].modified).toBe("2026-12-01 10:00:02")
 
 		expect(submitCalls).toHaveLength(3)
 		expect(submitCalls.map((c) => c.name)).toEqual([

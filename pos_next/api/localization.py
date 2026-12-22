@@ -1,15 +1,29 @@
-# -*- coding: utf-8 -*-
 # Copyright (c) 2024, POS Next and contributors
 # For license information, please see license.txt
 
 import frappe
-from frappe.translate import get_all_translations
+from frappe import translate
 
 
 @frappe.whitelist()
-def get_translations():
-	"""Load translations for the current POS session."""
-	return get_all_translations(frappe.local.lang)
+def get_app_translations():
+	"""
+	Get all translations for the current user's language.
+	This is a wrapper around frappe.translate.get_all_translations
+	since the original function is not whitelisted.
+
+	pos_next's own translations override other apps' for the same source string;
+	the site's Translation records still override both.
+
+	Returns:
+		dict: Translation dictionary {source: translated}
+	"""
+	lang = frappe.local.lang or "en"
+	return {
+		**translate.get_all_translations(lang),
+		**translate.get_translations_from_apps(lang, ["pos_next"]),
+		**translate.get_user_translations(lang),
+	}
 
 
 @frappe.whitelist()
@@ -30,10 +44,46 @@ def get_user_language():
 	# Get user's language preference
 	language = frappe.db.get_value("User", frappe.session.user, "language") or "en"
 
-	return {
-		"success": True,
-		"locale": language.lower()
-	}
+	return {"success": True, "locale": language.lower()}
+
+
+@frappe.whitelist()
+def get_allowed_locales():
+	"""
+	Get list of allowed locales from POS Settings for the language switcher.
+
+	Returns:
+		dict: List of allowed locale codes
+	"""
+	allowed = get_allowed_locales_from_settings()
+	return {"success": True, "locales": list(allowed)}
+
+
+def get_allowed_locales_from_settings():
+	"""
+	Get allowed locales from POS Settings.
+	Falls back to default locales if not configured.
+
+	Returns:
+		set: Set of allowed locale codes
+	"""
+	default_locales = {"ar", "en"}
+
+	try:
+		# Get the first POS Settings (or we could use a specific one based on user's profile)
+		pos_settings_list = frappe.get_all("POS Settings", filters={"enabled": 1}, fields=["name"], limit=1)
+
+		if not pos_settings_list:
+			return default_locales
+
+		pos_settings = frappe.get_doc("POS Settings", pos_settings_list[0].name)
+
+		if pos_settings.allowed_locales and len(pos_settings.allowed_locales) > 0:
+			return {row.language.lower() for row in pos_settings.allowed_locales}
+
+		return default_locales
+	except Exception:
+		return default_locales
 
 
 @frappe.whitelist()
@@ -66,7 +116,7 @@ def change_user_language(locale):
 	# Normalize locale to lowercase
 	locale = locale.lower()
 
-	allowed_locales = {'ar', 'en'}
+	allowed_locales = get_allowed_locales_from_settings()
 	if locale not in allowed_locales:
 		frappe.throw(f"Locale '{locale}' is not supported", frappe.ValidationError)
 
@@ -75,11 +125,7 @@ def change_user_language(locale):
 		frappe.db.set_value("User", frappe.session.user, "language", locale)
 		frappe.db.commit()
 
-		return {
-			"success": True,
-			"message": f"Language changed to {locale}",
-			"locale": locale
-		}
+		return {"success": True, "message": f"Language changed to {locale}", "locale": locale}
 	except Exception as e:
-		frappe.log_error(f"Failed to change user language: {str(e)}")
-		frappe.throw(f"Failed to change language: {str(e)}", frappe.ValidationError)
+		frappe.log_error(f"Failed to change user language: {e!s}")
+		frappe.throw(f"Failed to change language: {e!s}", frappe.ValidationError)

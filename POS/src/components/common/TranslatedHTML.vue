@@ -3,8 +3,8 @@
 </template>
 
 <script setup>
-import DOMPurify from "dompurify"
-import { computed } from "vue"
+import DOMPurify from "dompurify";
+import { computed } from "vue";
 
 const props = defineProps({
 	tag: {
@@ -16,7 +16,7 @@ const props = defineProps({
 		type: String,
 		required: true,
 	},
-})
+});
 
-const sanitizedHtml = computed(() => DOMPurify.sanitize(props.inner || ""))
+const sanitizedHtml = computed(() => DOMPurify.sanitize(props.inner || ""));
 </script>

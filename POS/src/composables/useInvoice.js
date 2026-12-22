@@ -1,52 +1,104 @@
-import { createResource } from "frappe-ui"
-import { computed, ref, toRaw } from "vue"
-import { isOffline } from "@/utils/offline"
-import { usePOSOrderLossStore } from "@/stores/orderLoss"
-import { useSerialNumberStore } from "@/stores/serialNumber"
-import { usePOSSettingsStore } from "@/stores/posSettings"
-import { useStockStore } from "@/stores/stock"
-import { useToast } from "@/composables/useToast"
-import { useEditLock } from "@/composables/useEditLock"
+import { promoApi } from "@/utils/promoApi";
+import { createResource } from "frappe-ui";
+import { computed, ref, toRaw } from "vue";
+import { isOffline, getCachedItem } from "@/utils/offline";
+import { useEditLock } from "@/composables/useEditLock";
+import { usePOSOrderLossStore } from "@/stores/orderLoss";
+import { usePOSSettingsStore } from "@/stores/posSettings";
+import { useStockStore } from "@/stores/stock";
+import { useToast } from "@/composables/useToast";
+import { useSerialNumberStore } from "@/stores/serialNumber";
+import { shiftState } from "@/composables/useShift";
+import { SKIPPED, SkipIfBusyMutex } from "@/utils/mutex";
+import { call } from "@/utils/apiWrapper";
+import { logger } from "@/utils/logger";
+import { formatCurrency, roundCurrency } from "@/utils/currency";
+import { fnfLockedDiscountAmount } from "@/utils/friendsAndFamily";
+import { preCouponLineDiscount } from "@/utils/couponLines";
+import { checkoutAttempts } from "@/utils/checkoutAttempts";
+import { checkoutGuardName, currentUserId } from "@/utils/checkoutTabGuard";
+import {
+	checkoutKeyPayload,
+	createSubmitRequestTracker,
+	isSubmitTimeoutError,
+} from "@/utils/submitRequestId";
+import { classifyCheckoutError, isSyncInProgress } from "@/utils/checkoutErrors";
+import { retryOnDeadlock } from "@/utils/retryOnDeadlock";
+import { recoverTimedOutSubmit } from "@/utils/submitTimeoutRecovery";
 
-// Monotonic within the tab; line ids only have to be unique inside one cart.
-let lineIdCounter = 0
+const log = logger.create("Invoice");
+
+// Shared gate for invoice submission across all useInvoice instances.
+// A submit that arrives while another is in flight is dropped (returns null), never
+// queued: queuing would re-run it after the first finishes, against an already
+// cleared cart.
+const submitGate = new SkipIfBusyMutex({
+	timeout: 60000,
+	name: "InvoiceSubmit",
+});
+
+function logDeadlockRetry(attempt, error) {
+	const { kind } = classifyCheckoutError(error);
+	log.warn(`Database ${kind} during checkout (attempt ${attempt}); retrying automatically`, {
+		kind,
+	});
+}
+
+// One idempotency key per unchanged checkout payload, shared by all instances.
+const submitRequests = createSubmitRequestTracker();
 
 export function useInvoice() {
 	// Serial Number Store for returning serials when items are removed
-	const serialStore = useSerialNumberStore()
-	// Unmet demand recorded during this sale, settled against the invoice below.
-	const orderLossStore = usePOSOrderLossStore()
+	const serialStore = useSerialNumberStore();
+	const orderLossStore = usePOSOrderLossStore();
+
+	let lineSequence = 0;
+	function nextLineId() {
+		lineSequence += 1;
+		return `line-${lineSequence}`;
+	}
+	const getItemMrpOptionsResource = createResource({
+		url: "pos_next.api.items.get_item_mrp_options",
+		auto: false,
+	});
+
+	function resolveCustomerName() {
+		return customer.value?.name || customer.value || defaultCustomerName.value || null;
+	}
+
 	// State
-	const invoiceItems = ref([])
-	const customer = ref(null)
-	const payments = ref([])
-	const salesTeam = ref([]) // Sales team for Sales Invoice
-	const posProfile = ref(null)
-	const posOpeningShift = ref(null) // POS Opening Shift name
-	const additionalDiscount = ref(0)
-	const couponCode = ref(null)
-	const taxRules = ref([]) // Tax rules from POS Profile
-	const taxInclusive = ref(false) // Tax inclusive setting from POS Settings
-	const disableRoundedTotal = ref(0) // 0 = rounding enabled, 1 = rounding disabled
-	const heldInvoiceName = ref(null)
-	// `modified` this till last saw; sent with every write so a stale save is refused.
-	const heldInvoiceModified = ref(null)
+	const heldInvoiceName = ref(null);
+	const heldInvoiceModified = ref(null);
+	const invoiceItems = ref([]);
+	const customer = ref(null);
+	const defaultCustomerName = ref(null);
+	const payments = ref([]);
+	const salesTeam = ref([]); // Sales team for Sales Invoice
+	const posProfile = ref(null);
+	const posOpeningShift = ref(null); // POS Opening Shift name
+	const additionalDiscount = ref(0);
+	const couponCode = ref(null);
+	const taxRules = ref([]); // Tax rules from POS Profile
+	const taxInclusive = ref(false); // Tax inclusive setting from POS Settings
+
+	// Submission state - prevents duplicate submissions
+	const isSubmitting = ref(false);
 
 	// Performance: Incrementally maintained aggregates (updated on add/remove/change)
 	// This avoids O(n) array reductions on every reactive change
-	const _cachedSubtotal = ref(0)
-	const _cachedTotalTax = ref(0)
-	const _cachedTotalDiscount = ref(0)
-	const _cachedTotalPaid = ref(0)
+	const _cachedSubtotal = ref(0);
+	const _cachedTotalTax = ref(0);
+	const _cachedTotalDiscount = ref(0);
+	const _cachedTotalPaid = ref(0);
 
 	// Resources
 	const updateInvoiceResource = createResource({
 		url: "pos_next.api.invoices.update_invoice",
 		makeParams(params) {
-			return { data: JSON.stringify(params.data) }
+			return { data: JSON.stringify(params.data) };
 		},
 		auto: false,
-	})
+	});
 
 	const submitInvoiceResource = createResource({
 		url: "pos_next.api.invoices.submit_invoice",
@@ -54,108 +106,140 @@ export function useInvoice() {
 			return {
 				invoice: JSON.stringify(params.invoice),
 				data: JSON.stringify(params.data || {}),
-			}
+			};
 		},
 		auto: false,
 		onError(error) {
 			// Store the full error details for later access
-			console.error("submitInvoiceResource onError:", error)
+			console.error("submitInvoiceResource onError:", error);
 
 			// Attach the resource's error data to the error object
 			if (submitInvoiceResource.error) {
-				error.resourceError = submitInvoiceResource.error
+				error.resourceError = submitInvoiceResource.error;
 			}
 		},
-	})
-
-	const validateCartItemsResource = createResource({
-		url: "pos_next.api.invoices.validate_cart_items",
-		makeParams({ items, pos_profile }) {
-			return {
-				items: JSON.stringify(items),
-				pos_profile: pos_profile,
-			}
-		},
-		auto: false,
-	})
+	});
 
 	const applyOffersResource = createResource({
-		url: "pos_next.api.invoices.apply_offers",
+		url: promoApi.applyOffers(),
 		makeParams({ invoice_data, selected_offers }) {
 			const params = {
 				invoice_data: JSON.stringify(invoice_data),
-			}
+			};
 
 			if (selected_offers && selected_offers.length) {
-				params.selected_offers = JSON.stringify(selected_offers)
+				params.selected_offers = JSON.stringify(selected_offers);
 			}
 
-			return params
+			return params;
 		},
 		auto: false,
-	})
+	});
 
 	const getItemDetailsResource = createResource({
 		url: "pos_next.api.items.get_item_details",
 		auto: false,
-	})
+	});
 
-	// Every rate an item may be sold at, for the multiple-MRP picker.
-	const getItemMrpOptionsResource = createResource({
-		url: "pos_next.api.items.get_item_mrp_options",
-		auto: false,
-	})
+	/**
+	 * Resolve UOM pricing from IndexedDB or server.
+	 * Offline: reads item from IndexedDB for persisted uom_prices and conversion data.
+	 * Online: fetches from server for customer-specific rates.
+	 * @param {Object} item - Item with item_code, rate, price_list_rate
+	 * @param {string} uom - Target UOM
+	 * @param {number} conversionFactor - UOM conversion factor
+	 * @param {number} qty - Quantity for pricing
+	 * @returns {Promise<{rate: number, price_list_rate: number}>}
+	 */
+	async function resolveUomPricing(item, uom, conversionFactor, qty) {
+		// When online, fetch server pricing for customer-specific rates
+		if (!isOffline()) {
+			try {
+				const itemDetails = await getItemDetailsResource.submit({
+					item_code: item.item_code,
+					pos_profile: posProfile.value,
+					customer: resolveCustomerName(),
+					qty,
+					uom,
+				});
+				return {
+					rate: itemDetails.price_list_rate || itemDetails.rate,
+					price_list_rate: itemDetails.price_list_rate,
+				};
+			} catch (err) {
+				log.warn("Server UOM pricing unavailable, resolving from IndexedDB", err);
+			}
+		}
+
+		// Offline: resolve from IndexedDB
+		const cachedItem = await getCachedItem(item.item_code);
+		const source = cachedItem || item;
+
+		let rate;
+		if (source.uom_prices?.[uom]) {
+			rate = source.uom_prices[uom];
+		} else {
+			const baseRate = source.price_list_rate || source.rate || 0;
+			const currentConversion = source.conversion_factor || 1;
+			rate = (baseRate / currentConversion) * conversionFactor;
+		}
+
+		return { rate, price_list_rate: rate };
+	}
 
 	const getTaxesResource = createResource({
 		url: "pos_next.api.pos_profile.get_taxes",
 		auto: false,
-	})
+	});
 
 	const getDefaultCustomerResource = createResource({
 		url: "pos_next.api.pos_profile.get_default_customer",
 		makeParams({ pos_profile }) {
-			return { pos_profile }
+			return { pos_profile };
 		},
 		auto: false,
-	})
+	});
 
 	// ========================================================================
-	// COMPUTED TOTALS - the cart reads like the Sales Invoice it will become
+	// COMPUTED TOTALS - IMPORTANT: Subtotal uses price_list_rate (original price)
 	// ========================================================================
-	// - Subtotal: taxable value, i.e. sum of line amounts after the line discount, and
-	//   net of tax when prices are tax inclusive (back-calculated per item).
-	// - Tax: sum of the tax on each line, at that item's own rate.
-	// - Grand Total = Subtotal + Tax - any discount applied to the whole bill.
-	// - Rounded Total: Grand Total rounded, with Round Off showing the difference.
+	// Formula depends on tax_inclusive mode:
+	//
+	// TAX EXCLUSIVE (default):
+	// - Subtotal: Sum of (price_list_rate × quantity) = net amounts
+	// - Tax: Calculated and added on top
+	// - Grand Total = Subtotal - Discount + Tax
+	//
+	// TAX INCLUSIVE:
+	// - Subtotal: Sum of (price_list_rate × quantity) = gross amounts (includes tax)
+	// - Tax: Extracted from prices (for display only)
+	// - Grand Total = Subtotal - Discount (tax already included!)
+	//
+	// This ensures tax is not double-counted in inclusive mode!
 	// ========================================================================
-	const subtotal = computed(() => _cachedSubtotal.value)
-	const totalTax = computed(() => _cachedTotalTax.value)
-	const totalDiscount = computed(
-		() => _cachedTotalDiscount.value + (additionalDiscount.value || 0),
-	)
-	const grandTotal = computed(() => {
-		// Subtotal is the taxable value and already excludes the line discounts, so only a
-		// discount applied to the whole bill is taken off here.
-		return (
-			_cachedSubtotal.value + _cachedTotalTax.value - (additionalDiscount.value || 0)
-		)
-	})
-	const roundedTotal = computed(() => Math.round(grandTotal.value))
-	const roundOff = computed(() => roundedTotal.value - grandTotal.value)
-	const totalPaid = computed(() => _cachedTotalPaid.value)
+	// Use roundCurrency for monetary totals to match ERPNext's currency precision (from System Settings)
+	const subtotal = computed(() => roundCurrency(_cachedSubtotal.value));
+	const totalTax = computed(() => roundCurrency(_cachedTotalTax.value));
+	const totalDiscount = computed(() =>
+		roundCurrency(_cachedTotalDiscount.value + (additionalDiscount.value || 0))
+	);
+	const grandTotal = computed(() => roundCurrency(_cachedSubtotal.value + _cachedTotalTax.value - (additionalDiscount.value || 0)));
+	const disableRoundedTotal = ref(0);
+	const roundedTotal = computed(() => Math.round(grandTotal.value));
+	const roundOff = computed(() => roundedTotal.value - grandTotal.value);
+	const totalPaid = computed(() => _cachedTotalPaid.value);
 
 	const remainingAmount = computed(() => {
-		return grandTotal.value - totalPaid.value
-	})
+		return grandTotal.value - totalPaid.value;
+	});
 
 	const canSubmit = computed(() => {
 		return (
 			invoiceItems.value.length > 0 && remainingAmount.value <= 0.01 // Allow small rounding differences
-		)
-	})
+		);
+	});
 
-	// bt-autorider merge: keep same item + UOM separate by batch when the POS
-	// setting is enabled, while BT's line_id still remains the primary identity.
+	// Actions
 	function batchScoped() {
 		return usePOSSettingsStore().allowMultipleBatchesPerItem
 	}
@@ -167,16 +251,6 @@ export function useInvoice() {
 		return (line.batch_no || null) === (batchNo || null)
 	}
 
-	// Actions
-	// The same item can sit on the invoice twice, once per MRP, so item_code no
-	// longer picks out a line on its own.
-	function nextLineId() {
-		lineIdCounter += 1
-		return `line-${Date.now().toString(36)}-${lineIdCounter}`
-	}
-
-	// `ref` is a line_id (exact) or an item_code, which lands on the first line
-	// for that item - kept so every existing caller keeps working.
 	function findLine(ref, uom = null, batchNo = undefined) {
 		if (!ref) return undefined
 
@@ -186,8 +260,6 @@ export function useInvoice() {
 		return invoiceItems.value.find((i) => lineMatches(i, ref, uom, batchNo))
 	}
 
-	// For carts that arrived without ids: a resumed draft, or an offline invoice
-	// stored before line ids existed.
 	function ensureLineIds() {
 		for (const item of invoiceItems.value) {
 			if (!item.line_id) {
@@ -196,12 +268,20 @@ export function useInvoice() {
 		}
 	}
 
-	// `options.rate` bills this line at a chosen MRP; a rate no line carries yet
-	// opens a new line. `options.forceNewLine` opens one even at a rate already there.
+	function getItemTaxRate(item) {
+		/**
+		 * Rate charged on this line. Sites that tax per item keep the account-head rows at 0
+		 * and carry the real rate on the item's Item Tax Template, so that rate wins whenever
+		 * the server sent one; the account-head total stays as the fallback.
+		 */
+		const itemRate = Number.parseFloat(item?.item_tax_rate_total) || 0
+		return itemRate || calculateTotalTaxRate()
+	}
+
 	function addItem(item, quantity = 1, options = {}) {
 		const itemUom = item.uom || item.stock_uom
 		const settingsStore = usePOSSettingsStore()
-		const multipleMrp = settingsStore.allowsMultipleMrp()
+		const multipleMrp = settingsStore.allowsMultipleMrp?.() ?? false
 
 		const requestedRate =
 			options.rate !== undefined && options.rate !== null
@@ -275,11 +355,15 @@ export function useInvoice() {
 				stock_uom: item.stock_uom,
 				conversion_factor: item.conversion_factor || 1,
 				warehouse: item.warehouse,
+				is_stock_item: item.is_stock_item,
+				is_bundle: item.is_bundle,
+				actual_qty: item.actual_qty ?? item.stock_qty,
 				actual_batch_qty: item.actual_batch_qty || 0,
 				has_batch_no: item.has_batch_no || 0,
 				has_serial_no: item.has_serial_no || 0,
 				batch_no: item.batch_no,
 				serial_no: item.serial_no,
+				is_resolved_barcode: item.is_resolved_barcode || false,
 				item_uoms: item.item_uoms || [], // Available UOMs for this item
 				// Add item_group, brand and sub-brand for offer eligibility checking.
 				// custom_sub_brand takes priority over brand (see posOffers effective brand).
@@ -298,11 +382,11 @@ export function useInvoice() {
 	}
 
 	/**
-	 * Removes a line from the invoice
-	 * @param {string} lineRef - line_id of the line, or an item_code (removes the
-	 *                           first line for that item)
-	 * @param {string|null} uom - Optional UOM to match when the same item exists
-	 *                            under different UOMs. Ignored for a line_id.
+	 * Removes an item from the invoice
+	 * @param {string} itemCode - The item code to remove
+	 * @param {string|null} uom - Optional UOM to match when same item exists with different UOMs.
+	 *                            If provided, only removes the item with matching item_code AND uom.
+	 *                            If null, removes the first item matching item_code.
 	 */
 	function removeItem(lineRef, uom = null, batchNo = undefined) {
 		const itemToRemove = findLine(lineRef, uom, batchNo)
@@ -323,13 +407,12 @@ export function useInvoice() {
 	}
 
 	/**
-	 * Updates the quantity of a line in the invoice
-	 * @param {string} lineRef - line_id of the line, or an item_code (updates the
-	 *                           first line for that item)
+	 * Updates the quantity of an item in the invoice
+	 * @param {string} itemCode - The item code to update
 	 * @param {number} quantity - The new quantity value
-	 * @param {string|null} uom - Optional UOM to match when the same item exists
-	 *                            under different UOMs. Ignored for a line_id.
-	 * @param {string|null|undefined} batchNo - Optional batch to match when using item_code.
+	 * @param {string|null} uom - Optional UOM to match when same item exists with different UOMs.
+	 *                            If provided, only updates the item with matching item_code AND uom.
+	 *                            If null, updates the first item matching item_code.
 	 */
 	function updateItemQuantity(lineRef, quantity, uom = null, batchNo = undefined) {
 		const item = findLine(lineRef, uom, batchNo)
@@ -338,7 +421,7 @@ export function useInvoice() {
 			const itemCode = item.item_code
 			const settingsStore = usePOSSettingsStore()
 			const stockStore = useStockStore()
-			const isStockItem = item.is_stock_item !== false
+			const isStockItem = Number(item.is_stock_item) === 1 || Boolean(item.is_bundle)
 			const requestedQuantity = Number.parseFloat(quantity) || 1
 			let finalQuantity = requestedQuantity
 
@@ -425,11 +508,6 @@ export function useInvoice() {
 		}
 	}
 
-	/**
-	 * Sets a line's rate - the MRP it is being sold at.
-	 * @param {string} lineRef - line_id, or an item_code for the first such line
-	 * @param {number} rate
-	 */
 	function updateItemRate(lineRef, rate) {
 		const item = findLine(lineRef)
 		if (item) {
@@ -445,11 +523,6 @@ export function useInvoice() {
 		}
 	}
 
-	/**
-	 * Sets a line's discount percentage.
-	 * @param {string} lineRef - line_id, or an item_code for the first such line
-	 * @param {number} discountPercentage
-	 */
 	function updateItemDiscount(lineRef, discountPercentage) {
 		const item = findLine(lineRef)
 		if (item) {
@@ -492,19 +565,19 @@ export function useInvoice() {
 		 * @param {Number} baseAmount - Base amount to calculate on (defaults to subtotal)
 		 * @returns {Number} Calculated discount amount
 		 */
-		if (!discount) return 0
+		if (!discount) return 0;
 
-		const base = baseAmount !== null ? baseAmount : subtotal.value
+		const base = baseAmount !== null ? baseAmount : subtotal.value;
 
 		if (discount.percentage > 0) {
 			// Percentage discount on SUBTOTAL (before tax)
-			return (base * discount.percentage) / 100
+			return roundCurrency((base * discount.percentage) / 100);
 		} else if (discount.amount > 0) {
 			// Fixed amount discount
-			return discount.amount
+			return roundCurrency(discount.amount);
 		}
 
-		return 0
+		return 0;
 	}
 
 	function applyDiscount(discount) {
@@ -513,30 +586,33 @@ export function useInvoice() {
 		 * This prevents conflicts with item-level pricing rules
 		 * @param {Object} discount - { percentage, amount, name, code, apply_on }
 		 */
-		if (!discount) return
+		if (!discount) return;
 
 		// Store coupon code for tracking
-		couponCode.value = discount.code || discount.name
+		couponCode.value = discount.code || discount.name;
+
+		const baseAmount =
+			typeof discount.base_amount === "number" ? discount.base_amount : subtotal.value;
 
 		// Use centralized calculation to handle percentage/amount and clamping
-		let discountAmount = calculateDiscountAmount(discount, subtotal.value)
+		let discountAmount = calculateDiscountAmount(discount, baseAmount);
 
-		// Clamp discount to subtotal (cannot exceed total)
-		if (discountAmount > subtotal.value) {
-			discountAmount = subtotal.value
+		// Clamp discount to the same base the coupon was calculated against
+		if (discountAmount > baseAmount) {
+			discountAmount = baseAmount;
 		}
 
 		// Ensure non-negative
 		if (discountAmount < 0) {
-			discountAmount = 0
+			discountAmount = 0;
 		}
 
 		// Apply discount as Additional Discount on grand total
 		// This preserves item-level pricing rules while applying coupon discount
-		additionalDiscount.value = discountAmount
+		additionalDiscount.value = discountAmount;
 
 		// Rebuild cache after applying additional discount
-		rebuildIncrementalCache()
+		rebuildIncrementalCache();
 	}
 
 	function removeDiscount() {
@@ -544,56 +620,46 @@ export function useInvoice() {
 		 * Remove additional discount (coupon discount)
 		 */
 		// Clear additional discount
-		additionalDiscount.value = 0
+		additionalDiscount.value = 0;
 
 		// Clear coupon code
-		couponCode.value = null
+		couponCode.value = null;
 
 		// Rebuild cache after removing discount
-		rebuildIncrementalCache()
+		rebuildIncrementalCache();
 	}
 
 	// Performance: Cache tax calculation to avoid repeated loops
-	let cachedTaxRate = 0
-	let taxRulesCacheKey = ""
+	let cachedTaxRate = 0;
+	let taxRulesCacheKey = "";
 
 	function calculateTotalTaxRate() {
 		// Create cache key from tax rules
-		const currentKey = JSON.stringify(taxRules.value)
+		const currentKey = JSON.stringify(taxRules.value);
 
 		// Return cached value if tax rules haven't changed
 		if (currentKey === taxRulesCacheKey && cachedTaxRate !== 0) {
-			return cachedTaxRate
+			return cachedTaxRate;
 		}
 
 		// Calculate total tax rate
-		let totalRate = 0
+		let totalRate = 0;
 		if (taxRules.value && taxRules.value.length > 0) {
 			for (const taxRule of taxRules.value) {
 				if (
 					taxRule.charge_type === "On Net Total" ||
 					taxRule.charge_type === "On Previous Row Total"
 				) {
-					totalRate += taxRule.rate || 0
+					totalRate += taxRule.rate || 0;
 				}
 			}
 		}
 
 		// Cache the result
-		cachedTaxRate = totalRate
-		taxRulesCacheKey = currentKey
+		cachedTaxRate = totalRate;
+		taxRulesCacheKey = currentKey;
 
-		return totalRate
-	}
-
-	function getItemTaxRate(item) {
-		/**
-		 * Rate charged on this line. Sites that tax per item keep the account-head rows at 0
-		 * and carry the real rate on the item's Item Tax Template, so that rate wins whenever
-		 * the server sent one; the account-head total stays as the fallback.
-		 */
-		const itemRate = Number.parseFloat(item?.item_tax_rate_total) || 0
-		return itemRate || calculateTotalTaxRate()
+		return totalRate;
 	}
 
 	function rebuildIncrementalCache() {
@@ -611,6 +677,7 @@ export function useInvoice() {
 		ensureLineIds()
 
 		for (const item of invoiceItems.value) {
+			recalculateItem(item);
 			// Subtotal is the taxable value, matching the Sales Invoice: item.amount is net of
 			// the line discount, and net of tax when prices are tax inclusive.
 			_cachedSubtotal.value += item.amount || 0
@@ -650,370 +717,751 @@ export function useInvoice() {
 	 * @param {Object} item - Invoice item object with quantity, rates, and discount fields
 	 */
 	function recalculateItem(item) {
-		// Determine the base unit price (original list price)
-		const priceListRate = item.price_list_rate || item.rate
-		const baseAmount = item.quantity * priceListRate
+		// Determine the base unit price
+		// If rate was manually edited, use the edited rate; otherwise use price_list_rate
+		const isManuallyEdited = item.is_rate_manually_edited === 1;
+		const effectiveRate = item.is_free_item ? 0 : (isManuallyEdited ? item.rate : item.price_list_rate ?? item.rate);
+		const roundedRate = roundCurrency(effectiveRate);
+		const baseAmount = roundCurrency(item.quantity * roundedRate);
 
 		// Calculate discount from either percentage or fixed amount
-		let discountAmount = 0
-		if (item.discount_percentage > 0) {
-			discountAmount = (baseAmount * item.discount_percentage) / 100
+		// A fixed-amount discount also gets a derived percentage (for display and
+		// the payload). Remember that the percentage was derived, so the next
+		// recalc (e.g. a qty change) keeps the fixed amount instead of re-reading
+		// the stale percentage as a real percentage discount. Any caller that
+		// writes a different percentage, or clears the amount, leaves amount mode.
+		const amountMode =
+			item.discount_mode === "amount" &&
+			item.discount_amount > 0 &&
+			(!(item.discount_percentage > 0) ||
+				item.discount_percentage === item._derived_discount_percentage);
+		let discountAmount = 0;
+		// Friends & Family (PN-130): the server's line amount is authoritative —
+		// a capped line carries an unrounded %, so recomputing would drift.
+		const fnfAmount = isManuallyEdited ? null : fnfLockedDiscountAmount(item, baseAmount);
+		if (fnfAmount !== null) {
+			discountAmount = fnfAmount;
+		} else if (!amountMode && item.discount_percentage > 0) {
+			discountAmount = roundCurrency((baseAmount * item.discount_percentage) / 100);
+			item.discount_mode = "percentage";
 		} else if (item.discount_amount > 0) {
-			discountAmount = item.discount_amount
+			discountAmount = roundCurrency(item.discount_amount);
 			// Sync percentage when amount is provided directly
-			item.discount_percentage =
-				baseAmount > 0 ? (discountAmount / baseAmount) * 100 : 0
+			item.discount_percentage = baseAmount > 0 ? (discountAmount / baseAmount) * 100 : 0;
+			item.discount_mode = "amount";
+			item._derived_discount_percentage = item.discount_percentage;
+		} else {
+			item.discount_mode = null;
 		}
-		item.discount_amount = discountAmount
+		item.discount_amount = discountAmount;
 
 		// Calculate tax based on inclusive/exclusive mode
-		const totalTaxRate = getItemTaxRate(item)
-		let netAmount = 0
-		let taxAmount = 0
+		// Use currency precision for all monetary calculations to match ERPNext
+		const totalTaxRate = getItemTaxRate(item);
+		let netAmount = 0;
+		let taxAmount = 0;
 
 		if (taxInclusive.value && totalTaxRate > 0) {
 			// Tax-inclusive: Work backwards from gross to extract net and tax
-			const grossAmount = baseAmount - discountAmount
-			netAmount = grossAmount / (1 + totalTaxRate / 100)
-			taxAmount = grossAmount - netAmount
+			const grossAmount = roundCurrency(baseAmount - discountAmount);
+			netAmount = grossAmount / (1 + totalTaxRate / 100);
+			taxAmount = grossAmount - netAmount;
 		} else {
 			// Tax-exclusive: Calculate tax on top of net amount
-			netAmount = baseAmount - discountAmount
-			taxAmount = (netAmount * totalTaxRate) / 100
+			netAmount = roundCurrency(baseAmount - discountAmount);
+			taxAmount = roundCurrency((netAmount * totalTaxRate) / 100);
 		}
 
-		// Update item fields
-		item.tax_amount = taxAmount
-		item.rate = priceListRate  // Preserve original price for display
-		item.amount = netAmount    // Net amount for backend calculations
+		// Update item fields with rounded values
+		item.tax_amount = taxAmount;
+		// For manually edited rates, preserve the edited rate; otherwise use price_list_rate
+		if (!isManuallyEdited) {
+			item.rate = effectiveRate; // Preserve original price for display
+		}
+		// If manually edited, item.rate is already set to the edited value
+		item.amount = netAmount; // Net amount for backend calculations
+	}
+
+	/**
+	 * Compute the rate to send to ERPNext based on tax mode.
+	 * - Tax-inclusive: gross rate (price - discount, before tax extraction)
+	 * - Tax-exclusive: net rate (amount / qty, after discount)
+	 */
+	function computeBackendRate(item) {
+		const qty = item.quantity || item.qty || 1;
+		const priceListRate = item.price_list_rate || item.rate || 0;
+		const discountAmount = item.discount_amount || 0;
+
+		if (taxInclusive.value) {
+			// Gross rate: price minus per-unit discount
+			return roundCurrency(priceListRate - discountAmount / qty);
+		}
+		// Net rate: total amount divided by quantity
+		return qty > 0 ? roundCurrency((item.amount || 0) / qty) : item.rate || 0;
+	}
+
+	/**
+	 * Convert pricing_rules to comma-separated string.
+	 * Handles: array, string, or empty value.
+	 */
+	function stringifyPricingRules(pricingRules) {
+		if (!pricingRules) return "";
+		if (Array.isArray(pricingRules)) return pricingRules.join(",");
+		return String(pricingRules);
+	}
+
+	/**
+	 * Format cart items for server submission.
+	 * Used by both online and offline flows for consistent formatting.
+	 *
+	 * Legacy carts could mark same-item BOGO only via `free_qty` on the paid line.
+	 * Sales Invoice Item has no `free_qty` field — ERPNext expects a second row with
+	 * is_free_item=1. When there is no matching dedicated free row, synthesize one.
+	 *
+	 * @param {Array} items - Raw cart items
+	 * @returns {Array} Items formatted for ERPNext Sales Invoice
+	 */
+	function formatItemsForSubmission(items) {
+		const isAppliedCouponLine = (item) =>
+			item.discount_source === "coupon" &&
+			item.coupon_code &&
+			item.coupon_code === couponCode.value;
+		const mapRow = (item) => ({
+			item_code: item.item_code,
+			item_name: item.item_name,
+			qty: item.quantity || item.qty || 1,
+			rate: item.is_free_item ? 0 : computeBackendRate(item),
+			price_list_rate: item.is_free_item
+				? 0
+				: roundCurrency(item.price_list_rate || item.rate),
+			uom: item.uom,
+			warehouse: item.warehouse,
+			batch_no: item.batch_no,
+			serial_no: item.serial_no,
+			use_serial_batch_fields: item.batch_no || item.serial_no ? 1 : 0,
+			conversion_factor: item.conversion_factor || 1,
+			discount_percentage: roundCurrency(item.discount_percentage || 0),
+			discount_amount: roundCurrency(item.discount_amount || 0),
+			pricing_rules: stringifyPricingRules(item.pricing_rules),
+			// Manual rate edit tracking for audit logging
+			is_rate_manually_edited: item.is_rate_manually_edited || 0,
+			original_rate: item.original_rate || null,
+			is_free_item: item.is_free_item || 0,
+			// Lines discounted by a line-level coupon; posnext_promotions re-checks them on validate.
+			posnext_coupon_code: isAppliedCouponLine(item) ? item.coupon_code : null,
+			posnext_coupon_discount: isAppliedCouponLine(item)
+				? Math.max(
+						roundCurrency((item.discount_amount || 0) - preCouponLineDiscount(item)),
+						0
+				  )
+				: 0,
+			sales_person: item.sales_person || null,
+		});
+
+		const out = [];
+		for (const item of items) {
+			if (!(Number(item.quantity ?? item.qty) > 0)) continue;
+			out.push(mapRow(item));
+			const fq = Number.parseFloat(item.free_qty) || 0;
+			if (!item.is_free_item && fq > 0) {
+				const u = item.uom || item.stock_uom;
+				const hasDedicatedFree = items.some(
+					(i) =>
+						i.is_free_item &&
+						i.item_code === item.item_code &&
+						(i.uom || i.stock_uom) === u
+				);
+				if (!hasDedicatedFree) {
+					out.push({
+						item_code: item.item_code,
+						item_name: item.item_name,
+						qty: fq,
+						rate: 0,
+						price_list_rate: 0,
+						uom: item.uom,
+						warehouse: item.warehouse,
+						batch_no: item.batch_no,
+						serial_no: item.serial_no,
+						use_serial_batch_fields: item.batch_no || item.serial_no ? 1 : 0,
+						conversion_factor: item.conversion_factor || 1,
+						discount_percentage: 0,
+						discount_amount: 0,
+						pricing_rules: stringifyPricingRules(item.pricing_rules),
+						is_rate_manually_edited: 0,
+						original_rate: null,
+						is_free_item: 1,
+						// Inherit parent line SP so free rows never block coverage
+						sales_person: item.sales_person || null,
+					});
+				}
+			}
+		}
+		return out;
 	}
 
 	function addPayment(payment) {
-		const amount = Number.parseFloat(payment.amount) || 0
+		const amount = Number.parseFloat(payment.amount) || 0;
 		payments.value.push({
 			mode_of_payment: payment.mode_of_payment,
 			amount: amount,
 			type: payment.type,
-		})
+		});
 		// Update cache incrementally
-		_cachedTotalPaid.value += amount
+		_cachedTotalPaid.value += amount;
 	}
 
 	function removePayment(index) {
 		if (payments.value[index]) {
 			// Update cache incrementally (subtract removed payment)
-			_cachedTotalPaid.value -= payments.value[index].amount || 0
+			_cachedTotalPaid.value -= payments.value[index].amount || 0;
 		}
-		payments.value.splice(index, 1)
+		payments.value.splice(index, 1);
 	}
 
 	function updatePayment(index, amount) {
 		if (payments.value[index]) {
 			// Store old value before update for incremental cache adjustment
-			const oldAmount = payments.value[index].amount || 0
-			const newAmount = Number.parseFloat(amount) || 0
+			const oldAmount = payments.value[index].amount || 0;
+			const newAmount = Number.parseFloat(amount) || 0;
 
-			payments.value[index].amount = newAmount
+			payments.value[index].amount = newAmount;
 
 			// Update cache incrementally (new value - old value)
-			_cachedTotalPaid.value += newAmount - oldAmount
+			_cachedTotalPaid.value += newAmount - oldAmount;
 		}
 	}
 
-	async function validateStock() {
-		/**
-		 * Validate stock availability before submission
-		 * Returns array of errors if stock is insufficient
-		 */
-		// Use toRaw() to ensure we get current, non-reactive values (prevents stale cached quantities)
-		const rawItems = toRaw(invoiceItems.value).filter(
-			(item) => (Number(item.quantity) || 0) > 0,
-		)
-
-		const items = rawItems.map((item) => ({
-			item_code: item.item_code,
-			qty: item.quantity,
-			warehouse: item.warehouse,
-			conversion_factor: item.conversion_factor || 1,
-			stock_qty: item.quantity * (item.conversion_factor || 1),
-			is_stock_item: item.is_stock_item !== false, // default to true
-		}))
-
-		try {
-			const result = await validateCartItemsResource.submit({
-				items: items,
-				pos_profile: posProfile.value,
-			})
-			return result || []
-		} catch (error) {
-			console.error("Stock validation error:", error)
-			return []
-		}
+	function serializeInvoicePayments(rawPayments) {
+		return rawPayments
+			.filter((payment) => !payment?.is_customer_credit)
+			.map((payment) => ({
+				mode_of_payment: payment.mode_of_payment,
+				amount: payment.amount,
+				type: payment.type,
+			}));
 	}
 
-	/**
-	 * Builds the Sales Invoice payload from the current cart.
-	 *
-	 * Single source of truth for the draft, hold and submit calls so all three
-	 * send identical item rates, discounts and pricing rules.
-	 *
-	 * @param {Object} [options]
-	 * @param {boolean} [options.includePayments=true] - Held drafts are unpaid,
-	 *   so holding sends an empty payments list.
-	 * @param {boolean} [options.includeSalesTeam=true]
-	 * @returns {Object} Sales Invoice payload. Carries `name` when the cart is
-	 *   bound to a held invoice, so the backend updates that invoice in place.
-	 */
-	function buildInvoicePayload({
-		includePayments = true,
-		includeSalesTeam = true,
-	} = {}) {
-		// Use toRaw() to ensure we get current, non-reactive values (prevents stale cached quantities)
-		const rawItems = toRaw(invoiceItems.value).filter(
-			(item) => (Number(item.quantity) || 0) > 0,
-		)
-		const rawPayments = toRaw(payments.value)
-		const rawSalesTeam = toRaw(salesTeam.value)
+	function buildCustomerCreditPayload(rawPayments) {
+		const creditPayments = rawPayments.filter((payment) => payment?.is_customer_credit);
 
-		const appliedPricingRules = rawItems.map((item) =>
-			Array.isArray(item.pricing_rules)
-				? item.pricing_rules.filter(Boolean)
-				: [],
-		)
-
-		const invoiceData = {
-			doctype: "Sales Invoice",
-			pos_profile: posProfile.value,
-			posa_pos_opening_shift: posOpeningShift.value,
-			customer: customer.value?.name || customer.value,
-			items: rawItems.map((item) => ({
-				item_code: item.item_code,
-				item_name: item.item_name,
-				qty: item.quantity,
-				// IMPORTANT: Rate calculation depends on tax mode and discounts
-				// Tax-inclusive mode: Send gross amount (price after discount, before tax extraction)
-				//   - With discount: price_list_rate - discount_amount
-				//   - Without discount: price_list_rate
-				//   ERPNext will extract net amount based on included_in_print_rate flag
-				// Tax-exclusive mode: Send net amount (after discount, before tax addition)
-				rate: taxInclusive.value
-					? ((item.price_list_rate || item.rate) - (item.discount_amount || 0) / (item.quantity || 1))
-					: (item.quantity > 0 ? item.amount / item.quantity : item.rate),
-				price_list_rate: item.price_list_rate || item.rate,
-				uom: item.uom,
-				warehouse: item.warehouse,
-				batch_no: item.batch_no,
-				serial_no: item.serial_no,
-				conversion_factor: item.conversion_factor || 1,
-				discount_percentage: item.discount_percentage || 0,
-				discount_amount: item.discount_amount || 0,
-			})),
-			payments: includePayments
-				? rawPayments.map((p) => ({
-						mode_of_payment: p.mode_of_payment,
-						amount: p.amount,
-						type: p.type,
-					}))
-				: [],
-			discount_amount: additionalDiscount.value || 0,
-			coupon_code: couponCode.value,
-			disable_rounded_total: disableRoundedTotal.value !== undefined ? disableRoundedTotal.value : 0,
-			is_pos: 1,
-			update_stock: 1, // Critical: Ensures stock is updated
-			applied_pricing_rules: appliedPricingRules,
+		if (!creditPayments.length) {
+			return {
+				invoicePayments: serializeInvoicePayments(rawPayments),
+				redeemedCustomerCredit: 0,
+				customerCreditDict: [],
+			};
 		}
 
-		if (heldInvoiceName.value) {
-			invoiceData.name = heldInvoiceName.value
-
-			// Lets the server refuse a write built on a draft that has moved on.
-			if (heldInvoiceModified.value) {
-				invoiceData.modified = heldInvoiceModified.value
+		const creditSources = new Map();
+		for (const payment of creditPayments) {
+			for (const credit of payment.credit_details || []) {
+				if (!credit?.type || !credit?.credit_origin) continue;
+				const key = `${credit.type}:${credit.credit_origin}`;
+				if (!creditSources.has(key)) {
+					creditSources.set(key, credit);
+				}
 			}
 		}
 
-		if (includeSalesTeam && rawSalesTeam && rawSalesTeam.length > 0) {
-			invoiceData.sales_team = rawSalesTeam.map((member) => ({
-				sales_person: member.sales_person,
-				allocated_percentage: member.allocated_percentage || 0,
-			}))
+		const redeemedCustomerCredit = roundCurrency(
+			creditPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)
+		);
+
+		let remainingCreditToAllocate = redeemedCustomerCredit;
+		const customerCreditDict = [];
+
+		for (const credit of creditSources.values()) {
+			if (remainingCreditToAllocate <= 0) break;
+
+			const availableCredit = roundCurrency(
+				Number(credit.available_credit ?? credit.total_credit ?? 0)
+			);
+			if (availableCredit <= 0) continue;
+
+			const creditToRedeem = Math.min(availableCredit, remainingCreditToAllocate);
+			if (creditToRedeem <= 0) continue;
+
+			customerCreditDict.push({
+				...credit,
+				credit_to_redeem: roundCurrency(creditToRedeem),
+			});
+			remainingCreditToAllocate = roundCurrency(remainingCreditToAllocate - creditToRedeem);
 		}
 
-		return invoiceData
+		if (remainingCreditToAllocate > 0.01) {
+			throw new Error("Unable to allocate the selected customer credit");
+		}
+
+		return {
+			invoicePayments: serializeInvoicePayments(rawPayments),
+			redeemedCustomerCredit,
+			customerCreditDict,
+		};
 	}
 
-	async function saveDraft() {
+	function buildInvoicePayload({ includePayments = true, items = invoiceItems.value } = {}) {
+		const data = {
+			doctype: "Sales Invoice",
+			pos_profile: posProfile.value,
+			posa_pos_opening_shift: posOpeningShift.value,
+			customer: resolveCustomerName(),
+			items: formatItemsForSubmission(toRaw(items)),
+			payments: includePayments ? serializeInvoicePayments(toRaw(payments.value)) : [],
+			discount_amount: additionalDiscount.value || 0,
+			coupon_code: couponCode.value || null,
+			disable_rounded_total: disableRoundedTotal.value,
+			is_pos: 1,
+			update_stock: 1,
+		};
+		if (heldInvoiceName.value) {
+			data.name = heldInvoiceName.value;
+			data.client_modified = heldInvoiceModified.value;
+		}
+		return data;
+	}
+
+	async function saveDraft(targetDoctype = "Sales Invoice") {
 		/**
 		 * Save invoice as draft (Step 1)
 		 * This creates the invoice with docstatus=0
 		 */
-		const invoiceData = buildInvoicePayload()
+		// Use toRaw() to ensure we get current, non-reactive values (prevents stale cached quantities)
+		const rawItems = toRaw(invoiceItems.value);
+		const rawPayments = toRaw(payments.value);
+		const { invoicePayments } = buildCustomerCreditPayload(rawPayments);
 
-		const result = await updateInvoiceResource.submit({ data: invoiceData })
-		const saved = result?.data || result
-		trackSavedInvoice(saved)
+		const invoiceData = {
+			doctype: targetDoctype,
+			pos_profile: posProfile.value,
+			posa_pos_opening_shift: posOpeningShift.value,
+			customer: resolveCustomerName(),
+			items: formatItemsForSubmission(rawItems),
+			payments: invoicePayments,
+			discount_amount: additionalDiscount.value || 0,
+			coupon_code: couponCode.value,
+			is_pos: 1,
+			update_stock: 1,
+		};
 
-		return saved
+		if (targetDoctype === "Sales Invoice" && heldInvoiceName.value) {
+			invoiceData.name = heldInvoiceName.value;
+			invoiceData.client_modified = heldInvoiceModified.value;
+		}
+		if (targetDoctype === "Sales Order") {
+			const today = new Date().toISOString().split("T")[0];
+			invoiceData.delivery_date = today;
+			invoiceData.transaction_date = today;
+		}
+
+		const result = await updateInvoiceResource.submit({ data: invoiceData });
+		return result?.data || result;
 	}
 
 	/**
-	 * Remember the `modified` the server just wrote, so a second write from the
-	 * same cart cannot clash with our own previous one.
+	 * The server answered "this sale already exists" (or the recovery check found it). If the cart
+	 * was edited after an attempt under this key, that sale may be a different basket than the one
+	 * on screen. Returns the error to show when the totals disagree, otherwise null.
 	 */
-	function trackSavedInvoice(savedDoc) {
-		if (!savedDoc?.name) return
-		if (heldInvoiceName.value && savedDoc.name !== heldInvoiceName.value) return
-
-		heldInvoiceModified.value = savedDoc.modified || null
+	function mismatchWithExistingSale(existing) {
+		if (!submitRequests.edited()) return null;
+		const existingTotal = Number(existing?.grand_total);
+		if (!Number.isFinite(existingTotal)) return null;
+		const cartTotal = grandTotal.value;
+		if (Math.abs(roundCurrency(existingTotal) - roundCurrency(cartTotal)) < 0.005) {
+			log.warn("An edited cart matched the earlier sale by total", { name: existing.name });
+			return null;
+		}
+		const error = new Error(
+			`Invoice ${existing.name} (total ${formatCurrency(
+				existingTotal
+			)}) was already created from an earlier attempt of this sale, but the cart now totals ${formatCurrency(
+				cartTotal
+			)}. Check Invoice History. If that invoice is correct, clear the cart. If it is not, cancel it there and press pay again.`
+		);
+		error.duplicateMismatch = true;
+		error.existingInvoice = existing.name;
+		return error;
 	}
 
-	async function submitInvoice() {
+	async function submitInvoice(
+		targetDoctype = "Sales Invoice",
+		deliveryDate = null,
+		writeOffAmount = 0,
+		isCreditSale = false,
+		receivableAccount = null
+	) {
 		/**
-		 * Two-step submission process:
+		 * Two-step submission process with mutex protection:
 		 * 1. Create/update draft invoice
 		 * 2. Validate stock and submit
+		 *
+		 * The mutex prevents duplicate invoice creation from:
+		 * - Rapid double-clicks on payment buttons
+		 * - Concurrent submissions from multiple UI interactions
+		 * - Credit sales where full amount goes on account
+		 *
+		 * @param {string} targetDoctype - The document type to create (Sales Invoice or Sales Order)
+		 * @param {string|null} deliveryDate - Delivery date for Sales Orders
+		 * @param {number} writeOffAmount - Amount to write off (small remaining balances)
 		 */
-		try {
-			// Anything the till could not sell for this customer goes in before the
-			// sale is banked, so the server can settle it against the invoice.
-			await orderLossStore.flush({ force: true }).catch(() => {})
-
-			// Step 1: Create invoice draft (or update the held draft being resumed)
-			const invoiceData = buildInvoicePayload()
-			const appliedPricingRules = invoiceData.applied_pricing_rules
-
-			const draftInvoice = await updateInvoiceResource.submit({
-				data: invoiceData,
-			})
-
-			let invoiceDoc = draftInvoice
-			if (
-				draftInvoice &&
-				typeof draftInvoice === "object" &&
-				"data" in draftInvoice
-			) {
-				invoiceDoc = draftInvoice.data
-			}
-
-			if (!invoiceDoc || !invoiceDoc.name) {
-				throw new Error(
-					"Failed to create draft invoice - no invoice name returned",
-				)
-			}
-
-			// Keeps the cart current for a retry after a submit that fails on stock.
-			heldInvoiceName.value = invoiceDoc.name
-			heldInvoiceModified.value = invoiceDoc.modified || null
-
-			const submitData = {
-				change_amount:
-					remainingAmount.value < 0 ? Math.abs(remainingAmount.value) : 0,
-
-				applied_pricing_rules: appliedPricingRules,
-				// Lets the server match this sale to the demand it fell short of.
-				order_loss_session: orderLossStore.sessionId,
-			}
-
-			try {
-				const result = await submitInvoiceResource.submit({
-					invoice: invoiceDoc,
-					data: submitData,
-				})
-
-				// Check if resource has error (frappe-ui pattern)
-				if (submitInvoiceResource.error) {
-					const resourceError = submitInvoiceResource.error
-					console.error("Submit invoice resource error:", resourceError)
-
-					// Create a detailed error object
-					const detailedError = new Error(
-						resourceError.message || "Invoice submission failed",
-					)
-					detailedError.exc_type = resourceError.exc_type
-					detailedError._server_messages = resourceError._server_messages
-					detailedError.httpStatus = resourceError.httpStatus
-					detailedError.messages = resourceError.messages
-
-					throw detailedError
+		// Set once the cashier has been told this attempt timed out: the request may still
+		// finish later, and must then leave the (possibly new) cart and guard alone.
+		const attempt = { abandoned: false, key: null, summary: null };
+		return await submitGate
+			.run(async () => {
+				// Check if already submitting (belt and suspenders with mutex)
+				if (isSubmitting.value) {
+					log.warn("Invoice submission already in progress, skipping duplicate request");
+					return null;
 				}
 
-				resetInvoice()
-				return result
-			} catch (error) {
-				// Preserve original error object with all its properties
-				console.error("Submit invoice error:", error)
-				console.log("submitInvoiceResource.error:", submitInvoiceResource.error)
+				isSubmitting.value = true;
 
-				// If resource has error data, extract and attach it
-				if (submitInvoiceResource.error) {
-					const resourceError = submitInvoiceResource.error
-					console.log("Resource error details:", {
-						exc_type: resourceError.exc_type,
-						_server_messages: resourceError._server_messages,
-						httpStatus: resourceError.httpStatus,
-						messages: resourceError.messages,
-						messagesContent: JSON.stringify(resourceError.messages),
-						data: resourceError.data,
-						exception: resourceError.exception,
-						keys: Object.keys(resourceError),
-					})
+				try {
+					// Step 1: Create invoice draft
+					// Use toRaw() to ensure we get current, non-reactive values (prevents stale cached quantities)
+					const rawItems = toRaw(invoiceItems.value);
+					const rawPayments = toRaw(payments.value);
+					const rawSalesTeam = toRaw(salesTeam.value);
+					const { invoicePayments, redeemedCustomerCredit, customerCreditDict } =
+						buildCustomerCreditPayload(rawPayments);
 
-					// The messages array likely contains the detailed error info
-					if (resourceError.messages && resourceError.messages.length > 0) {
-						console.log("First message:", resourceError.messages[0])
+					const invoiceData = {
+						doctype: targetDoctype,
+						pos_profile: posProfile.value,
+						posa_pos_opening_shift: posOpeningShift.value,
+						customer: resolveCustomerName(),
+						items: formatItemsForSubmission(rawItems),
+						payments: invoicePayments,
+						discount_amount: additionalDiscount.value || 0,
+						coupon_code: couponCode.value,
+						is_pos: 1,
+						update_stock: 1, // Critical: Ensures stock is updated
+					};
+
+					if (targetDoctype === "Sales Invoice" && heldInvoiceName.value) {
+						invoiceData.name = heldInvoiceName.value;
+						invoiceData.client_modified = heldInvoiceModified.value;
 					}
 
-					// Attach all resource error properties to the error
-					error.exc_type = resourceError.exc_type || error.exc_type
-					error._server_messages = resourceError._server_messages
-					error.httpStatus = resourceError.httpStatus
-					error.messages = resourceError.messages
-					error.exception = resourceError.exception
-					error.data = resourceError.data
+					// "Pay on Receivable Account": route the invoice's debit_to to a chosen AR
+					if (receivableAccount) {
+						invoiceData.receivable_account = receivableAccount;
+					}
 
-					console.log("After attaching, error.messages:", error.messages)
+					if (targetDoctype === "Sales Order" && deliveryDate) {
+						invoiceData.delivery_date = deliveryDate;
+					}
+
+					// Add sales_team if provided
+					if (rawSalesTeam && rawSalesTeam.length > 0) {
+						invoiceData.sales_team = rawSalesTeam.map((member) => ({
+							sales_person: member.sales_person,
+							allocated_percentage: member.allocated_percentage || 0,
+						}));
+					}
+
+					const submitData = {
+						order_loss_session: orderLossStore.sessionId,
+						change_amount:
+							remainingAmount.value < 0 ? Math.abs(remainingAmount.value) : 0,
+						write_off_amount: writeOffAmount || 0,
+						// Pass cashier invoice-level team explicitly — never rely on the
+						// draft's rebuilt sales_team (item-level SPs aggregated in).
+						sales_team:
+							rawSalesTeam && rawSalesTeam.length > 0
+								? rawSalesTeam.map((member) => ({
+										sales_person: member.sales_person,
+										allocated_percentage: member.allocated_percentage || 0,
+								  }))
+								: [],
+					};
+
+					if (redeemedCustomerCredit > 0 && customerCreditDict.length > 0) {
+						submitData.redeemed_customer_credit = redeemedCustomerCredit;
+						submitData.customer_credit_dict = customerCreditDict;
+					}
+					if (isCreditSale && invoicePayments.length === 0) {
+						submitData.is_credit_sale = 1;
+					}
+
+					// Same payload => same key, so a retry after a client timeout is
+					// de-duplicated by the server instead of creating a second invoice.
+					submitData.client_request_id = submitRequests.idFor(
+						checkoutKeyPayload(invoiceData, submitData)
+					);
+					attempt.key = submitData.client_request_id;
+					// Not part of the fingerprint above: it is derived from it. The server uses it to
+					// give this cart one draft, however many times the request arrives.
+					invoiceData.draft_key = submitRequests.draftKey();
+					attempt.summary = {
+						posProfile: posProfile.value,
+						total: grandTotal.value,
+						itemCount: rawItems.length,
+						customer: resolveCustomerName(),
+						doctype: targetDoctype,
+						guardName: checkoutGuardName({
+							posProfile: posProfile.value,
+							user: currentUserId(),
+							shift: posOpeningShift.value,
+						}),
+					};
+					// Written BEFORE the request: if this tab dies mid-sale, the next page still
+					// knows which key to ask the server about. While this tab (or any live tab)
+					// holds the checkout slot the banner leaves it alone.
+					checkoutAttempts.record({
+						key: attempt.key,
+						...attempt.summary,
+						inFlight: true,
+					});
+
+					// The draft of this cart: its name and totals come back, never the document. Each press of
+					// Pay on the same unchanged cart (same key) reuses the draft of the first attempt: no second
+					// draft, no second invoice-number lock.
+					const createDraft = async () => {
+						const draftInvoice = await retryOnDeadlock(
+							() => updateInvoiceResource.submit({ data: invoiceData }),
+							{ onRetry: logDeadlockRetry }
+						);
+
+						const draft =
+							draftInvoice &&
+							typeof draftInvoice === "object" &&
+							"data" in draftInvoice
+								? draftInvoice.data
+								: draftInvoice;
+						if (!draft || !draft.name) {
+							throw new Error(
+								"Failed to create draft invoice - no invoice name returned"
+							);
+						}
+
+						submitRequests.rememberDraft(draft);
+						return draft;
+					};
+
+					// The server loads the draft by name: that name is all it is sent
+					const submitDraft = (draft) =>
+						retryOnDeadlock(
+							() =>
+								submitInvoiceResource.submit({
+									invoice: { doctype: targetDoctype, name: draft.name },
+									data: { ...submitData, client_modified: draft.modified || null },
+								}),
+							{ onRetry: logDeadlockRetry }
+						);
+
+					let invoiceDoc = submitRequests.draft();
+					const reusedDraft = Boolean(invoiceDoc);
+					if (reusedDraft) {
+						log.info("Reusing the draft of the previous attempt", {
+							name: invoiceDoc.name,
+						});
+					} else {
+						invoiceDoc = await createDraft();
+					}
+
+					try {
+						let result;
+						try {
+							result = await submitDraft(invoiceDoc);
+						} catch (error) {
+							// A remembered draft may have been deleted since:
+							// make it again from the cart, once, and submit that, under the same key
+							const type = error?.exc_type || submitInvoiceResource.error?.exc_type;
+							if (!reusedDraft || type !== "DoesNotExistError") throw error;
+							log.warn("The remembered draft is gone; creating it again", {
+								name: invoiceDoc.name,
+							});
+							invoiceDoc = await createDraft();
+							result = await submitDraft(invoiceDoc);
+						}
+
+						// Check if resource has error (frappe-ui pattern)
+						if (submitInvoiceResource.error) {
+							const resourceError = submitInvoiceResource.error;
+							console.error("Submit invoice resource error:", resourceError);
+
+							// Create a detailed error object
+							const detailedError = new Error(
+								resourceError.message || "Invoice submission failed"
+							);
+							detailedError.exc_type = resourceError.exc_type;
+							detailedError._server_messages = resourceError._server_messages;
+							detailedError.httpStatus = resourceError.httpStatus;
+							detailedError.messages = resourceError.messages;
+
+							throw detailedError;
+						}
+
+						// The sale exists, whether or not this screen still waits for it: an earlier
+						// attempt with this key that was left "unknown" is now settled.
+						checkoutAttempts.settle(attempt.key);
+						// "Duplicate prevented" after the cart was edited: that sale may be a different
+						// basket. Keep the cart and the key; the cashier decides.
+						if (result?.duplicate_prevented) {
+							const mismatch = mismatchWithExistingSale(result);
+							if (mismatch) throw mismatch;
+						}
+						if (!attempt.abandoned) {
+							submitRequests.reset();
+							resetInvoice({ refreshCustomer: false });
+						}
+						return result;
+					} catch (error) {
+						// Preserve original error object with all its properties
+						console.error("Submit invoice error:", error);
+						console.log("submitInvoiceResource.error:", submitInvoiceResource.error);
+
+						// If resource has error data, extract and attach it
+						if (submitInvoiceResource.error) {
+							const resourceError = submitInvoiceResource.error;
+							console.log("Resource error details:", {
+								exc_type: resourceError.exc_type,
+								_server_messages: resourceError._server_messages,
+								httpStatus: resourceError.httpStatus,
+								messages: resourceError.messages,
+								messagesContent: JSON.stringify(resourceError.messages),
+								data: resourceError.data,
+								exception: resourceError.exception,
+								keys: Object.keys(resourceError),
+							});
+
+							// The messages array likely contains the detailed error info
+							if (resourceError.messages && resourceError.messages.length > 0) {
+								console.log("First message:", resourceError.messages[0]);
+							}
+
+							// Attach all resource error properties to the error
+							error.exc_type = resourceError.exc_type || error.exc_type;
+							error._server_messages = resourceError._server_messages;
+							error.httpStatus = resourceError.httpStatus;
+							error.messages = resourceError.messages;
+							error.exception = resourceError.exception;
+							error.data = resourceError.data;
+
+							console.log("After attaching, error.messages:", error.messages);
+						}
+
+						throw error;
+					}
+				} catch (error) {
+					// Outer catch to ensure error propagates
+					console.error("Submit invoice outer error:", error);
+					throw error;
+				} finally {
+					if (!attempt.abandoned) isSubmitting.value = false;
+				}
+			})
+			.then((outcome) => (outcome === SKIPPED ? null : outcome))
+			.catch(async (error) => {
+				const { kind, outcome } = classifyCheckoutError(error);
+				if (kind !== "other") log.warn("Checkout failed", { kind, type: error?.exc_type });
+				// Only an UNKNOWN outcome needs the server asked. A server error with an exception
+				// type was rolled back (nothing to recover); an error raised by this screen never
+				// reached the server.
+				if (outcome !== "unknown") {
+					// A refusal that carries an exception type means this request did not commit,
+					// except "still being processed": then the FIRST request may yet commit.
+					if (outcome === "rolled_back" && !isSyncInProgress(error)) {
+						checkoutAttempts.settle(attempt.key);
+					}
+					throw error;
 				}
 
-				throw error
-			}
-		} catch (error) {
-			// Outer catch to ensure error propagates
-			console.error("Submit invoice outer error:", error)
-			throw error
-		}
+				const timedOut = isSubmitTimeoutError(error);
+				if (timedOut) {
+					// The gate gave up, but the first request keeps running on the server.
+					// Release the guard so the cashier is never stuck.
+					attempt.abandoned = true;
+					isSubmitting.value = false;
+				}
+				const requestId = attempt.key || submitRequests.current();
+				log.warn("Checkout outcome unknown; checking the server", { requestId, kind });
+
+				// Offline, the server cannot be asked. The key stays, so a retry is still safe.
+				const recovered = isOffline()
+					? null
+					: await recoverTimedOutSubmit(requestId, {
+							check: (id) =>
+								call("pos_next.api.invoices.check_offline_invoice_synced", {
+									offline_id: id,
+								}),
+					  });
+				if (recovered) {
+					checkoutAttempts.settle(requestId);
+					const mismatch = mismatchWithExistingSale(recovered);
+					if (mismatch) throw mismatch;
+					submitRequests.reset();
+					resetInvoice({ refreshCustomer: false });
+					return recovered;
+				}
+
+				// Not found (yet). Pressing pay again with the SAME cart is safe: the same key makes
+				// the server return the invoice if it completes, rather than creating a second one.
+				// An edited cart is a different sale and is not covered by that promise.
+				error.outcomeUnknown = true;
+				if (timedOut) error.timeoutUnresolved = true;
+				// Remember it beyond this page: a reload or a restart must not lose the fact that this
+				// sale may exist. Never waits for the browser's storage and never fails the checkout.
+				if (requestId && attempt.summary) {
+					checkoutAttempts.record({
+						key: requestId,
+						...attempt.summary,
+						inFlight: false,
+					});
+				}
+				error.message = `${error.message}. The sale may still be processing on the server: check Invoice History before retrying. Pressing pay again with the same cart will not create a duplicate.`;
+				throw error;
+			}); // End of submitGate.run
 	}
 
 	/**
 	 * Sets the default customer from POS Profile if available.
 	 * This is called when resetting/clearing the cart to auto-select
 	 * the default customer configured in the POS Profile.
+	 *
+	 * @param {string|null} profileCustomer - Optional customer from the active shift profile (sync seed)
 	 */
-	async function setDefaultCustomer() {
-		// Reset to null first
-		customer.value = null
+	async function setDefaultCustomer(profileCustomer = null) {
+		customer.value = null;
+		defaultCustomerName.value = profileCustomer || null;
+
+		if (profileCustomer) {
+			customer.value = {
+				name: profileCustomer,
+				customer_name: profileCustomer,
+			};
+		}
 
 		// Only fetch default customer if we have a POS Profile
 		if (!posProfile.value) {
-			return
+			return;
 		}
 
 		try {
 			const result = await getDefaultCustomerResource.submit({
 				pos_profile: posProfile.value,
-			})
+			});
 
 			// Set the default customer if one is configured
 			if (result && result.customer) {
+				defaultCustomerName.value = result.customer;
 				// Create customer object matching the structure from customer selection
 				customer.value = {
 					name: result.customer,
 					customer_name: result.customer_name || result.customer,
 					customer_group: result.customer_group,
-				}
+				};
 			}
 		} catch (error) {
-			// Silently fail - default customer is optional
-			console.log("No default customer set in POS Profile")
+			// Offline or request failed: use the default customer from the cached POS Profile
+			const fallback = shiftState.value.pos_profile?.customer;
+			if (fallback) {
+				customer.value = { name: fallback, customer_name: fallback };
+			} else {
+				console.log("No default customer set in POS Profile");
+			}
 		}
 	}
 
@@ -1021,59 +1469,65 @@ export function useInvoice() {
 	 * Resets the invoice to a clean state.
 	 * If a POS Profile is active and has a default customer, it will be pre-selected.
 	 */
-	function resetInvoice() {
-		try {
-			useEditLock().release()
-		} catch (_) {}
-
-		invoiceItems.value = []
-		payments.value = []
-		additionalDiscount.value = 0
-		couponCode.value = null
-		heldInvoiceName.value = null
-		heldInvoiceModified.value = null
+	/**
+	 * @param {{ refreshCustomer?: boolean }} [options] A completed sale passes false: the screen
+	 *   clears the cart right after, which reloads the default customer once.
+	 */
+	function resetInvoice({ refreshCustomer = true } = {}) {
+		heldInvoiceName.value = null;
+		heldInvoiceModified.value = null;
+		// A cleared or completed cart ends the checkout in progress: its retry key and its draft must
+		// not be inherited by a later, identical-looking cart.
+		submitRequests.reset();
+		invoiceItems.value = [];
+		payments.value = [];
+		additionalDiscount.value = 0;
+		couponCode.value = null;
 
 		// Reset incremental cache
-		_cachedSubtotal.value = 0
-		_cachedTotalTax.value = 0
-		_cachedTotalDiscount.value = 0
-		_cachedTotalPaid.value = 0
+		_cachedSubtotal.value = 0;
+		_cachedTotalTax.value = 0;
+		_cachedTotalDiscount.value = 0;
+		_cachedTotalPaid.value = 0;
 
 		// Set default customer from POS Profile if available
-		setDefaultCustomer()
+		if (refreshCustomer) setDefaultCustomer();
 	}
 
 	/**
 	 * Clears the cart and resets to default state.
 	 * If a POS Profile is active and has a default customer, it will be pre-selected.
+	 * @param {{ returnSerials?: boolean }} [options]
+	 *   When false (post-submit), sold serials stay consumed in durable cache.
+	 *   Default true restores serials for abandoned / cleared carts.
 	 */
-	async function clearCart() {
-		try {
-			await useEditLock().release()
-		} catch (_) {}
-
-		// Return all serial numbers back to cache before clearing
-		for (const item of invoiceItems.value) {
-			if (item.has_serial_no && item.serial_no) {
-				serialStore.returnSerials(item.item_code, item.serial_no)
+	async function clearCart({ returnSerials = true } = {}) {
+		if (heldInvoiceName.value) await useEditLock().release();
+		// A cleared cart ends the checkout in progress: its key and draft must not be inherited by a
+		// later cart that happens to look the same.
+		submitRequests.reset();
+		// Return serials only when the cart is abandoned — not after a successful sale
+		if (returnSerials) {
+			for (const item of invoiceItems.value) {
+				if (item.has_serial_no && item.serial_no) {
+					serialStore.returnSerials(item.item_code, item.serial_no);
+				}
 			}
 		}
 
-		invoiceItems.value = []
-		payments.value = []
-		additionalDiscount.value = 0
-		couponCode.value = null
-		heldInvoiceName.value = null
-		heldInvoiceModified.value = null
+		invoiceItems.value = [];
+		payments.value = [];
+		additionalDiscount.value = 0;
+		couponCode.value = null;
 
 		// Reset incremental cache
-		_cachedSubtotal.value = 0
-		_cachedTotalTax.value = 0
-		_cachedTotalDiscount.value = 0
-		_cachedTotalPaid.value = 0
+		_cachedSubtotal.value = 0;
+		_cachedTotalTax.value = 0;
+		_cachedTotalDiscount.value = 0;
+		_cachedTotalPaid.value = 0;
 
 		// Set default customer from POS Profile if available
-		setDefaultCustomer()
+		setDefaultCustomer();
 	}
 
 	async function loadTaxRules(profileName, posSettings = null) {
@@ -1081,25 +1535,25 @@ export function useInvoice() {
 		 * Load tax rules from POS Profile and tax inclusive setting from POS Settings
 		 */
 		try {
-			const result = await getTaxesResource.submit({ pos_profile: profileName })
-			taxRules.value = result?.data || result || []
+			const result = await getTaxesResource.submit({ pos_profile: profileName });
+			taxRules.value = result?.data || result || [];
 
 			// Load tax inclusive setting from POS Settings if provided
 			if (posSettings && posSettings.tax_inclusive !== undefined) {
-				taxInclusive.value = posSettings.tax_inclusive || false
+				taxInclusive.value = posSettings.tax_inclusive || false;
 			}
 
 			// Recalculate all items with new tax rules and tax inclusive setting
-			invoiceItems.value.forEach((item) => recalculateItem(item))
+			invoiceItems.value.forEach((item) => recalculateItem(item));
 
 			// Rebuild cache after bulk operation
-			rebuildIncrementalCache()
+			rebuildIncrementalCache();
 
-			return taxRules.value
+			return taxRules.value;
 		} catch (error) {
-			console.error("Error loading tax rules:", error)
-			taxRules.value = []
-			return []
+			console.error("Error loading tax rules:", error);
+			taxRules.value = [];
+			return [];
 		}
 	}
 
@@ -1107,13 +1561,13 @@ export function useInvoice() {
 		/**
 		 * Set tax inclusive mode and recalculate all items
 		 */
-		taxInclusive.value = value
+		taxInclusive.value = value;
 
 		// Recalculate all items with new tax inclusive setting
-		invoiceItems.value.forEach((item) => recalculateItem(item))
+		invoiceItems.value.forEach((item) => recalculateItem(item));
 
 		// Rebuild cache after bulk operation
-		rebuildIncrementalCache()
+		rebuildIncrementalCache();
 	}
 
 	return {
@@ -1128,25 +1582,19 @@ export function useInvoice() {
 		couponCode,
 		taxRules,
 		taxInclusive,
-		heldInvoiceName,
-		heldInvoiceModified,
+		isSubmitting,
 
 		// Computed
 		subtotal,
 		totalTax,
 		totalDiscount,
 		grandTotal,
-		roundedTotal,
-		roundOff,
 		totalPaid,
 		remainingAmount,
 		canSubmit,
-		disableRoundedTotal,
 
 		// Actions
 		addItem,
-		findLine,
-		ensureLineIds,
 		removeItem,
 		updateItemQuantity,
 		updateItemRate,
@@ -1157,8 +1605,6 @@ export function useInvoice() {
 		addPayment,
 		removePayment,
 		updatePayment,
-		validateStock,
-		buildInvoicePayload,
 		saveDraft,
 		submitInvoice,
 		resetInvoice,
@@ -1168,14 +1614,23 @@ export function useInvoice() {
 		setTaxInclusive,
 		recalculateItem,
 		rebuildIncrementalCache,
+		formatItemsForSubmission,
+		buildInvoicePayload,
+		disableRoundedTotal,
+		roundedTotal,
+		roundOff,
+		heldInvoiceName,
+		heldInvoiceModified,
+		getItemMrpOptionsResource,
+		findLine,
+		lineMatches,
+		resolveUomPricing,
 
 		// Resources
 		updateInvoiceResource,
 		submitInvoiceResource,
-		validateCartItemsResource,
 		applyOffersResource,
 		getItemDetailsResource,
-		getItemMrpOptionsResource,
 		getTaxesResource,
-	}
+	};
 }

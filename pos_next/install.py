@@ -1,8 +1,21 @@
 """
 Installation and Migration hooks for POS Next
+
+This module relies on Frappe's fixture system for:
+- Custom fields (custom_field.json)
+- Roles (role.json)
+- Custom DocPerm (custom_docperm.json)
+- Print formats (print_format.json)
+
+The fixtures are defined in hooks.py and synced automatically during install/migrate.
+This module handles post-fixture tasks like setting defaults and clearing cache.
 """
-import frappe
+
+import json
 import logging
+
+import frappe
+from frappe.permissions import setup_custom_perms
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -11,204 +24,85 @@ logger = logging.getLogger(__name__)
 def after_install():
 	"""Hook that runs after app installation"""
 	try:
-		log_message("Installing POS Next fixtures", level="info")
-		install_fixtures()
+		log_message("POS Next: Running post-install setup", level="info")
+
+		keep_standard_permissions()
+
+		# Setup default print format for POS Profiles
 		setup_default_print_format()
+
+		# Clear cache to ensure changes take effect
+		frappe.clear_cache()
 		frappe.db.commit()
-		log_message("POS Next installation completed successfully", level="success")
+
+		log_message("POS Next: Installation completed successfully", level="success")
 	except Exception as e:
 		frappe.db.rollback()
-		frappe.log_error(
-			title="POS Next Installation Error",
-			message=frappe.get_traceback()
-		)
-		log_message(f"Error during POS Next installation: {str(e)}", level="error")
+		frappe.log_error(title="POS Next Installation Error", message=frappe.get_traceback())
+		log_message(f"POS Next: Installation error - {e!s}", level="error")
 		raise
 
 
 def after_migrate():
 	"""Hook that runs after bench migrate"""
 	try:
-		# Migrate runs often, so we use quiet mode to reduce noise
-		install_fixtures(quiet=True)
+		# Reclaim POS Settings if ERPNext re-imported its Single on top of ours.
+		# Must run in after_migrate (not as a one-shot patch) because ERPNext's
+		# doctype sync runs after pos_next's and would overwrite anything we did
+		# during pre/post-model-sync.
+		reclaim_pos_settings_doctype(quiet=True)
+
+		# Setup default print format
 		setup_default_print_format(quiet=True)
+
+		# Clear cache
+		frappe.clear_cache()
 		frappe.db.commit()
-		log_message("POS Next: Fixtures updated successfully", level="success")
+
+		log_message("POS Next: Migration completed successfully", level="success")
 	except Exception as e:
 		frappe.db.rollback()
-		frappe.log_error(
-			title="POS Next Migration Error",
-			message=frappe.get_traceback()
-		)
-		log_message(f"POS Next: Migration error - {str(e)}", level="error")
+		frappe.log_error(title="POS Next Migration Error", message=frappe.get_traceback())
+		log_message(f"POS Next: Migration error - {e!s}", level="error")
 		raise
 
 
-def install_fixtures(quiet=False):
+def fixture_permission_rows() -> list[dict]:
+	"""The rules of the Custom DocPerm fixture."""
+	path = frappe.get_app_path("pos_next", "fixtures", "custom_docperm.json")
+	with open(path) as fixture:
+		return json.load(fixture)
+
+
+def keep_standard_permissions():
+	"""Copy ERPNext's own permissions into Custom DocPerm for every doctype the fixture covers.
+
+	Frappe uses a doctype's Custom DocPerm rows instead of its standard ones, so on a site with no
+	custom permissions for one of them, a fixture row (the cashier's ``select`` on Batch, say) would
+	take the access away from every ERPNext role. Runs before the fixtures on install and on every
+	migrate. A doctype that already has custom permissions is left alone. A fixture row takes the
+	place of the standard rule of the same role and level, as Frappe allows only one of them.
 	"""
-	Install or update fixtures from JSON files
-	This includes custom fields, print formats, etc.
-
-	Args:
-		quiet (bool): If True, suppress detailed logs (useful for migrations)
-	"""
-	import os
-	import json
-
-	fixtures_path = frappe.get_app_path("pos_next", "fixtures")
-
-	if not os.path.exists(fixtures_path):
-		if not quiet:
-			log_message(f"Fixtures directory not found: {fixtures_path}", level="warning")
-		return
-
-	# Install print format fixture
-	print_format_file = os.path.join(fixtures_path, "print_format.json")
-	if os.path.exists(print_format_file):
-		try:
-			with open(print_format_file, 'r') as f:
-				print_formats = json.load(f)
-
-			for pf in print_formats:
-				install_print_format(pf, quiet=quiet)
-
-			if not quiet:
-				log_message(f"Installed print formats successfully", level="success")
-		except Exception as e:
-			log_message(f"Error installing print formats: {str(e)}", level="error")
-			frappe.log_error(
-				title="Print Format Installation Error",
-				message=frappe.get_traceback()
-			)
-
-	# Install custom field fixture
-	custom_field_file = os.path.join(fixtures_path, "custom_field.json")
-	if os.path.exists(custom_field_file):
-		try:
-			with open(custom_field_file, 'r') as f:
-				custom_fields = json.load(f)
-
-			for cf in custom_fields:
-				install_custom_field(cf, quiet=quiet)
-
-			if not quiet:
-				log_message(f"Installed custom fields successfully", level="success")
-		except Exception as e:
-			log_message(f"Error installing custom fields: {str(e)}", level="error")
-			frappe.log_error(
-				title="Custom Field Installation Error",
-				message=frappe.get_traceback()
-			)
-
-
-def install_print_format(doc_dict, quiet=False):
-	"""
-	Install or update a print format from dict
-	Updates existing print format instead of deleting (idempotent)
-
-	Args:
-		quiet (bool): If True, suppress detailed logs
-	"""
-	try:
-		name = doc_dict.get("name")
-
-		if frappe.db.exists("Print Format", name):
-			# Update existing print format
-			existing_doc = frappe.get_doc("Print Format", name)
-
-			# Update key properties
-			update_fields = ["html", "css", "doc_type", "module", "disabled", "standard"]
-			updated = False
-
-			for field in update_fields:
-				if field in doc_dict and existing_doc.get(field) != doc_dict.get(field):
-					existing_doc.set(field, doc_dict.get(field))
-					updated = True
-
-			if updated:
-				existing_doc.flags.ignore_permissions = True
-				existing_doc.flags.ignore_mandatory = True
-				existing_doc.save()
-				if not quiet:
-					log_message(f"Updated Print Format: {name}", level="info", indent=1)
-
-			return existing_doc
-		else:
-			# Create fresh print format
-			doc = frappe.get_doc(doc_dict)
-			doc.flags.ignore_permissions = True
-			doc.flags.ignore_mandatory = True
-			doc.insert()
-			if not quiet:
-				log_message(f"Created Print Format: {doc.name}", level="info", indent=1)
-			return doc
-
-	except Exception as e:
-		log_message(f"Error installing print format {doc_dict.get('name')}: {str(e)}", level="error", indent=1)
-		frappe.log_error(
-			title=f"Print Format Installation Error: {doc_dict.get('name')}",
-			message=frappe.get_traceback()
-		)
-
-
-def install_custom_field(doc_dict, quiet=False):
-	"""
-	Install or update a custom field from dict
-	Updates existing field if it exists (to avoid conflicts with other apps like Nexus)
-
-	Args:
-		quiet (bool): If True, suppress detailed logs
-	"""
-	try:
-		name = doc_dict.get("name")
-
-		if frappe.db.exists("Custom Field", name):
-			# Update existing custom field instead of deleting
-			# This prevents conflicts when multiple apps manage the same field
-			existing_doc = frappe.get_doc("Custom Field", name)
-
-			# Update only key properties that we care about
-			# Don't override everything to preserve other app's customizations
-			update_fields = [
-				"description", "in_standard_filter", "label",
-				"options", "fieldtype", "insert_after", "allow_on_submit"
-			]
-
-			updated = False
-			for field in update_fields:
-				if field in doc_dict and existing_doc.get(field) != doc_dict.get(field):
-					existing_doc.set(field, doc_dict.get(field))
-					updated = True
-
-			if updated:
-				existing_doc.flags.ignore_permissions = True
-				existing_doc.flags.ignore_mandatory = True
-				existing_doc.save()
-				if not quiet:
-					log_message(f"Updated Custom Field: {name}", level="info", indent=1)
-
-			return existing_doc
-		else:
-			# Create fresh custom field
-			doc = frappe.get_doc(doc_dict)
-			doc.flags.ignore_permissions = True
-			doc.flags.ignore_mandatory = True
-			doc.insert()
-			if not quiet:
-				log_message(f"Created Custom Field: {doc.name}", level="info", indent=1)
-			return doc
-
-	except Exception as e:
-		log_message(f"Error installing custom field {doc_dict.get('name')}: {str(e)}", level="error", indent=1)
-		frappe.log_error(
-			title=f"Custom Field Installation Error: {doc_dict.get('name')}",
-			message=frappe.get_traceback()
-		)
+	rows = fixture_permission_rows()
+	for doctype in sorted({row["parent"] for row in rows}):
+		if not setup_custom_perms(doctype):
+			continue
+		for row in rows:
+			if row["parent"] == doctype:
+				frappe.db.delete(
+					"Custom DocPerm",
+					{
+						"parent": doctype,
+						"role": row["role"],
+						"permlevel": row["permlevel"],
+						"if_owner": row["if_owner"],
+					},
+				)
 
 
 def setup_default_print_format(quiet=False):
 	"""
-	Set POS Next Receipt as default print format for POS Profiles if not already set
+	Set POS Next Receipt as default print format for POS Profiles if not already set.
 
 	Args:
 		quiet (bool): If True, suppress detailed logs
@@ -217,45 +111,42 @@ def setup_default_print_format(quiet=False):
 		# Check if the print format exists
 		if not frappe.db.exists("Print Format", "POS Next Receipt"):
 			if not quiet:
-				log_message("POS Next Receipt print format not found, skipping default setup", level="warning")
+				log_message(
+					"POS Next Receipt print format not found, skipping default setup", level="warning"
+				)
 			return
 
 		# Get all POS Profiles without a print format
 		pos_profiles = frappe.get_all(
-			"POS Profile",
-			filters={"print_format": ["in", ["", None]]},
-			fields=["name"]
+			"POS Profile", filters={"print_format": ["in", ["", None]]}, fields=["name"]
 		)
 
 		if pos_profiles:
 			updated_count = 0
 			for profile in pos_profiles:
 				try:
-					doc = frappe.get_doc("POS Profile", profile.name)
-					doc.print_format = "POS Next Receipt"
-					doc.flags.ignore_permissions = True
-					doc.flags.ignore_mandatory = True
-					doc.save()
+					frappe.db.set_value(
+						"POS Profile", profile.name, "print_format", "POS Next Receipt", update_modified=False
+					)
 					if not quiet:
-						log_message(f"Set default print format for POS Profile: {profile.name}", level="info", indent=1)
+						log_message(f"Set default print format for: {profile.name}", level="info", indent=1)
 					updated_count += 1
 				except Exception as e:
-					log_message(f"Error updating POS Profile {profile.name}: {str(e)}", level="error", indent=1)
+					log_message(f"Error updating POS Profile {profile.name}: {e!s}", level="error", indent=1)
 
 			if updated_count > 0 and not quiet:
-				log_message(f"Updated {updated_count} POS Profile(s) with default print format", level="success")
+				log_message(
+					f"Updated {updated_count} POS Profile(s) with default print format", level="success"
+				)
 
 	except Exception as e:
-		log_message(f"Error setting up default print format: {str(e)}", level="error")
-		frappe.log_error(
-			title="Default Print Format Setup Error",
-			message=frappe.get_traceback()
-		)
+		log_message(f"Error setting up default print format: {e!s}", level="error")
+		frappe.log_error(title="Default Print Format Setup Error", message=frappe.get_traceback())
 
 
 def log_message(message, level="info", indent=0):
 	"""
-	Standardized logging function with consistent formatting
+	Standardized logging function with consistent formatting.
 
 	Args:
 		message (str): The message to log
@@ -264,7 +155,6 @@ def log_message(message, level="info", indent=0):
 	"""
 	indent_str = "  " * indent
 
-	# Log level prefixes
 	prefixes = {
 		"info": "[INFO]",
 		"success": "[SUCCESS]",
@@ -278,12 +168,93 @@ def log_message(message, level="info", indent=0):
 	# Print to console
 	print(formatted_message)
 
-	# Also log to frappe logger with appropriate level
+	# Also log to frappe logger
 	if level == "error":
 		logger.error(message)
 	elif level == "warning":
 		logger.warning(message)
-	elif level == "success":
-		logger.info(f"SUCCESS: {message}")
 	else:
 		logger.info(message)
+
+
+def reclaim_pos_settings_doctype(quiet=False):
+	"""Reclaim the `POS Settings` DocType from ERPNext.
+
+	ERPNext ships a Single `POS Settings` (module Accounts) with only
+	`invoice_fields` and `pos_search_fields`. POS Next ships its own
+	non-Single `POS Settings` (module POS Next) with per-profile config
+	and a `barcode_rules` child table. Because ERPNext is in our
+	`required_apps` its doctype sync runs after ours during `bench
+	migrate`, so its JSON wins on disk unless we re-install our version
+	after both apps have finished syncing.
+
+	Runs from `after_migrate`. Idempotent: if the live doctype already
+	belongs to POS Next (module == 'POS Next' and not Single), exits
+	without touching anything.
+	"""
+	if not frappe.db.exists("DocType", "POS Settings"):
+		if not quiet:
+			log_message("POS Settings DocType missing, skipping reclaim", level="warning")
+		return
+
+	row = frappe.db.get_value("DocType", "POS Settings", ["module", "issingle"], as_dict=True)
+	if row and row.module == "POS Next" and not row.issingle:
+		if not quiet:
+			log_message("POS Settings already owned by POS Next, nothing to reclaim", level="info")
+		return
+
+	if not quiet:
+		log_message(
+			f"Reclaiming POS Settings DocType (was module={row.module if row else '?'}, "
+			f"issingle={row.issingle if row else '?'})",
+			level="warning",
+		)
+
+	try:
+		# Commit any open transaction first — DROP TABLE is DDL and would
+		# otherwise trigger ImplicitCommitError under Frappe's safety check.
+		frappe.db.commit()
+		frappe.db.sql("DROP TABLE IF EXISTS `tabPOS Settings`")
+		frappe.db.commit()
+		frappe.db.sql("DELETE FROM `tabSingles` WHERE doctype = 'POS Settings'")
+		frappe.db.sql("DELETE FROM `tabDocField` WHERE parent = 'POS Settings'")
+		frappe.db.sql("DELETE FROM `tabDocPerm` WHERE parent = 'POS Settings'")
+		frappe.db.sql("DELETE FROM `tabDocType` WHERE name = 'POS Settings'")
+		frappe.db.commit()
+		log_message("Dropped legacy POS Settings meta + table", level="info", indent=1)
+	except Exception:
+		frappe.log_error(
+			title="POS Settings Reclaim Error",
+			message="Failed to drop legacy POS Settings\n\n" + frappe.get_traceback(),
+		)
+		raise
+
+	try:
+		frappe.reload_doc("pos_next", "doctype", "pos_settings", force=True)
+		frappe.reload_doc("pos_next", "doctype", "pos_barcode_rules", force=True)
+		frappe.reload_doc("pos_next", "doctype", "pos_allowed_locale", force=True)
+		frappe.db.commit()
+	except Exception:
+		frappe.log_error(
+			title="POS Settings Reclaim Error",
+			message="Failed to reload pos_next doctypes\n\n" + frappe.get_traceback(),
+		)
+		raise
+
+	after = frappe.db.get_value("DocType", "POS Settings", ["module", "issingle"], as_dict=True)
+	if not after or after.module != "POS Next" or after.issingle:
+		frappe.log_error(
+			title="POS Settings Reclaim Error",
+			message=(
+				f"Reclaim ran but doctype still wrong: {after}. "
+				"ERPNext may be re-importing POS Settings later in the migration."
+			),
+		)
+		log_message(f"Reclaim verification FAILED — doctype is now {after}", level="error")
+		return
+
+	if not quiet:
+		log_message(
+			f"POS Settings reclaimed (module={after.module}, issingle={after.issingle})",
+			level="success",
+		)

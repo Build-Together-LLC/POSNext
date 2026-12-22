@@ -29,7 +29,7 @@ vi.mock("@/composables/useToast", () => ({
 }))
 // Stock validation is off in these tests: the point here is line identity.
 vi.mock("@/stores/posSettings", () => ({
-	usePOSSettingsStore: () => ({ shouldEnforceStockValidation: () => false }),
+	usePOSSettingsStore: () => ({ shouldEnforceStockValidation: () => false, shouldRecordOrderLoss: () => false, allowsMultipleMrp: () => false, allowMultipleBatchesPerItem: true }),
 }))
 vi.mock("@/stores/stock", () => ({
 	useStockStore: () => ({ server: new Map(), reserved: new Map() }),

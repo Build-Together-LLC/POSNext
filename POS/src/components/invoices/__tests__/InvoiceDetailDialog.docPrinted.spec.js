@@ -175,3 +175,6 @@ describe("InvoiceDetailDialog - Is Doc Printed Status", () => {
 		expect(wrapper.text()).toContain("Is Doc Printed: Yes")
 	})
 })
+
+vi.mock("@/data/user", () => ({ userData: {}, userResource: {} }))
+vi.mock("@/data/session", () => ({ session: {} }))

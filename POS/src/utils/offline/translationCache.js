@@ -1,8 +1,8 @@
-import { db } from "./db"
-import { logger } from "../logger"
+import { db } from "./db";
+import { logger } from "../logger";
 
 /** @type {import('../logger').Logger} */
-const log = logger.create("TranslationCache")
+const log = logger.create("TranslationCache");
 
 /**
  * @fileoverview Lightweight IndexedDB-backed cache for translation bundles.
@@ -19,20 +19,28 @@ const log = logger.create("TranslationCache")
  * @module translationCache
  */
 
+/* global __BUILD_VERSION__ -- injected by Vite `define` (vite.config.js) */
+
 /** @constant {number} Cache time-to-live in milliseconds (24 hours) */
-const CACHE_TTL = 24 * 60 * 60 * 1000
+const CACHE_TTL = 24 * 60 * 60 * 1000;
+
+/** @constant {string} Bundle format version plus the build, so each release refetches its strings */
+export const CACHE_VERSION = `2-${
+	typeof __BUILD_VERSION__ !== "undefined" ? __BUILD_VERSION__ : "dev"
+}`;
 
 /** @type {Map<string, TranslationEntry>} In-memory cache for fast lookups */
-const memoryCache = new Map()
+const memoryCache = new Map();
 
 /** @type {Map<string, Promise<TranslationEntry|null>>} Tracks in-flight refresh requests */
-const pendingRefreshes = new Map()
+const pendingRefreshes = new Map();
 
 /**
  * @typedef {Object} TranslationEntry
  * @property {string} locale - Normalized locale code (e.g., "en", "ar")
  * @property {Record<string, string>} messages - Key-value translation pairs
  * @property {number} timestamp - Unix timestamp when cached
+ * @property {string} version - CACHE_VERSION the bundle was cached under
  */
 
 /**
@@ -40,7 +48,7 @@ const pendingRefreshes = new Map()
  * @param {string|null|undefined} locale - Raw locale code
  * @returns {string} Normalized lowercase locale
  */
-const normalizeLocale = (locale) => (locale || "en").toLowerCase()
+const normalizeLocale = (locale) => (locale || "en").toLowerCase();
 
 /**
  * Persists translation entry to both memory and IndexedDB.
@@ -52,37 +60,38 @@ const normalizeLocale = (locale) => (locale || "en").toLowerCase()
  */
 async function persist(locale, messages, timestamp) {
 	try {
-		const entry = { locale, messages, timestamp }
-		memoryCache.set(locale, entry)
-		await db.translations.put(entry)
-		return entry
+		const entry = { locale, messages, timestamp, version: CACHE_VERSION };
+		memoryCache.set(locale, entry);
+		await db.translations.put(entry);
+		return entry;
 	} catch (error) {
-		log.error("Failed to cache translations:", error)
-		return null
+		log.error("Failed to cache translations:", error);
+		return null;
 	}
 }
 
 /**
  * Reads translation entry from memory cache, falling back to IndexedDB.
  * @param {string} locale - Normalized locale code
- * @returns {Promise<TranslationEntry|null>} Cached entry or null if not found
+ * @returns {Promise<TranslationEntry|null>} Cached entry (stale if from an older version) or null if not found
  * @private
  */
 async function read(locale) {
-	const memoized = memoryCache.get(locale)
+	const memoized = memoryCache.get(locale);
 	if (memoized) {
-		return memoized
+		return memoized;
 	}
 
 	try {
-		const stored = await db.translations.get(locale)
-		if (stored) {
-			memoryCache.set(locale, stored)
-		}
-		return stored || null
+		const stored = await db.translations.get(locale);
+		if (!stored) return null;
+		// Older-version bundles stay usable offline but are always stale
+		const entry = stored.version === CACHE_VERSION ? stored : { ...stored, timestamp: 0 };
+		memoryCache.set(locale, entry);
+		return entry;
 	} catch (error) {
-		log.error("Failed to get cached translations:", error)
-		return null
+		log.error("Failed to get cached translations:", error);
+		return null;
 	}
 }
 
@@ -99,7 +108,7 @@ export const translationCache = {
 	 * @returns {Promise<TranslationEntry|null>} Stored entry or null on failure
 	 */
 	async set(locale, messages, timestamp = Date.now()) {
-		return persist(normalizeLocale(locale), messages, timestamp)
+		return persist(normalizeLocale(locale), messages, timestamp);
 	},
 
 	/**
@@ -108,7 +117,7 @@ export const translationCache = {
 	 * @returns {Promise<TranslationEntry|null>} Cached entry or null if not found
 	 */
 	async get(locale) {
-		return read(normalizeLocale(locale))
+		return read(normalizeLocale(locale));
 	},
 
 	/**
@@ -118,7 +127,7 @@ export const translationCache = {
 	 * @returns {boolean} True if stale or missing timestamp
 	 */
 	isStale(timestamp, ttl = CACHE_TTL) {
-		return !timestamp || Date.now() - timestamp > ttl
+		return !timestamp || Date.now() - timestamp > ttl;
 	},
 
 	/**
@@ -136,32 +145,32 @@ export const translationCache = {
 	 * const entry = await translationCache.getFresh('ar', () => fetchFromAPI())
 	 */
 	async getFresh(locale, fetcher, options = {}) {
-		const { force = false, ttl = CACHE_TTL } = options
-		const normalized = normalizeLocale(locale)
-		const cached = await read(normalized)
+		const { force = false, ttl = CACHE_TTL } = options;
+		const normalized = normalizeLocale(locale);
+		const cached = await read(normalized);
 
 		if (!force && cached && !this.isStale(cached.timestamp, ttl)) {
-			return cached
+			return cached;
 		}
 
-		if (!fetcher) return cached
+		if (!fetcher) return cached;
 
 		// Return existing in-flight request to avoid duplicate fetches
-		const inflight = pendingRefreshes.get(normalized)
-		if (inflight) return inflight
+		const inflight = pendingRefreshes.get(normalized);
+		if (inflight) return inflight;
 
 		const promise = (async () => {
 			try {
-				const messages = await fetcher()
-				if (messages) return await persist(normalized, messages, Date.now())
+				const messages = await fetcher();
+				if (messages) return await persist(normalized, messages, Date.now());
 			} catch (error) {
-				log.error(`Failed to refresh translations for ${normalized}:`, error)
+				log.error(`Failed to refresh translations for ${normalized}:`, error);
 			}
-			return cached
-		})().finally(() => pendingRefreshes.delete(normalized))
+			return cached;
+		})().finally(() => pendingRefreshes.delete(normalized));
 
-		pendingRefreshes.set(normalized, promise)
-		return promise
+		pendingRefreshes.set(normalized, promise);
+		return promise;
 	},
 
 	/**
@@ -171,24 +180,24 @@ export const translationCache = {
 	 */
 	async clear(locale) {
 		if (!locale) {
-			memoryCache.clear()
+			memoryCache.clear();
 			try {
-				await db.translations.clear()
-				return true
+				await db.translations.clear();
+				return true;
 			} catch (error) {
-				log.error("Failed to clear translation cache:", error)
-				return false
+				log.error("Failed to clear translation cache:", error);
+				return false;
 			}
 		}
 
-		const normalized = normalizeLocale(locale)
-		memoryCache.delete(normalized)
+		const normalized = normalizeLocale(locale);
+		memoryCache.delete(normalized);
 		try {
-			await db.translations.delete(normalized)
-			return true
+			await db.translations.delete(normalized);
+			return true;
 		} catch (error) {
-			log.error(`Failed to clear translation cache for locale ${normalized}:`, error)
-			return false
+			log.error(`Failed to clear translation cache for locale ${normalized}:`, error);
+			return false;
 		}
 	},
-}
+};

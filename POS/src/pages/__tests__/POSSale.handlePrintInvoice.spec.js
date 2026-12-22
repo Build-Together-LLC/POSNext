@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const translate = (text, args) =>
 	(args || []).reduce(
@@ -32,6 +32,10 @@ const mockMarkPrinted = vi.fn()
 const mockMarkDraftPrinted = vi.fn()
 
 vi.mock("@/utils/printInvoice", () => ({
+	hydrateLocalOnlyInvoice: async (doc) => doc,
+	isLocalOnlyInvoiceName: () => false,
+	printInvoice: (...args) => mockPrintWithProfile(...args),
+	printDraftReceipt: (...args) => mockPrintWithProfile(...args),
 	printInvoiceWithProfileFormat: (...args) => mockPrintWithProfile(...args),
 	printInvoiceByName: (...args) => mockPrintByName(...args),
 	markInvoicePrinted: (...args) => mockMarkPrinted(...args),
@@ -45,6 +49,8 @@ vi.mock("@/utils/offline", () => ({
 
 vi.mock("@/utils/offline/workerClient", () => ({
 	offlineWorker: {
+		setShowVariantsAsItems: vi.fn(),
+		stopStockSync: vi.fn().mockResolvedValue(),
 		getCustomers: vi.fn(),
 		getItems: vi.fn(),
 		updateStockQuantities: vi.fn(),
@@ -117,9 +123,11 @@ vi.mock("frappe-ui", () => ({
 	}),
 }))
 
-import { shallowMount } from "@vue/test-utils"
+import { enableAutoUnmount, shallowMount } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import POSSale from "@/pages/POSSale.vue"
+
+enableAutoUnmount(afterEach)
 
 describe("POSSale - handlePrintInvoice", () => {
 	beforeEach(() => {
@@ -241,6 +249,7 @@ describe("POSSale - handlePrintInvoice", () => {
 	})
 
 	it("draft path: calls markDraftPrinted instead of markInvoicePrinted for draft invoices", async () => {
+		mockPrintWithProfile.mockResolvedValue(true)
 		mockPrintByName.mockResolvedValue(true)
 		mockMarkDraftPrinted.mockResolvedValue({
 			success: true,
@@ -260,7 +269,7 @@ describe("POSSale - handlePrintInvoice", () => {
 
 		await wrapper.vm.handlePrintInvoice(draftInvoice, callback)
 
-		expect(mockPrintByName).toHaveBeenCalledWith("ACC-SINV-2026-00099")
+		expect(mockPrintWithProfile).toHaveBeenCalledWith(draftInvoice)
 		expect(mockMarkPrinted).not.toHaveBeenCalled()
 		expect(mockMarkDraftPrinted).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -279,3 +288,6 @@ describe("POSSale - handlePrintInvoice", () => {
 		expect(mockShowWarning).not.toHaveBeenCalled()
 	})
 })
+
+vi.mock("@/composables/useQzTray", () => ({ useQzTray: () => ({}) }))
+vi.mock("@/utils/qzTray", async (load) => ({ ...(await load()), disconnect: vi.fn().mockResolvedValue(), printHTML: vi.fn() }))

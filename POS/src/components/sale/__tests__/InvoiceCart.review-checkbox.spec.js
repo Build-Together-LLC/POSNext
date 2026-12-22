@@ -30,7 +30,8 @@ vi.mock("@/utils/offline/workerClient", () => ({
 		searchCachedCustomers: vi.fn().mockResolvedValue([]),
 	},
 }))
-vi.mock("@/utils/currency", () => ({
+vi.mock("@/utils/currency", async (importOriginal) => ({
+	...(await importOriginal()),
 	formatCurrency: (v) => `₹ ${Number(v).toFixed(2)}`,
 }))
 vi.mock("@/composables/useToast", () => ({

@@ -63,6 +63,13 @@
 -->
 <template>
 	<div class="flex flex-col h-full bg-white">
+		<div class="flex flex-wrap gap-2 px-2 py-1.5 text-xs">
+			<button v-if="customer" type="button" @click="$emit('edit-customer', customer)">{{ __("Edit Customer") }}</button>
+			<button v-if="allowPosExpense" type="button" @click="$emit('show-expense')">{{ __("Expense") }}</button>
+			<button type="button" @click="$emit('show-shift-history')">{{ __("Shift History") }}</button>
+			<button v-if="showReports" type="button" @click="$emit('show-reports')">{{ __("Reports") }}</button>
+			<button v-if="trackOrderLoss" type="button" @click="$emit('record-unlisted')">{{ __("Record Unlisted Item") }}</button>
+		</div>
 		<!-- Editing Draft Banner -->
 		<div
 			v-if="currentDraftId"
@@ -1088,6 +1095,9 @@ const props = defineProps({
 		type: Boolean,
 		default: false,
 	},
+	allowPosExpense: Boolean,
+	showReports: Boolean,
+	trackOrderLoss: Boolean,
 	currentDraftId: {
 		type: String,
 		default: null,
@@ -1101,6 +1111,11 @@ const props = defineProps({
  * Events emitted to parent component for cart operations
  */
 const emit = defineEmits([
+	"show-expense",
+	"show-shift-history",
+	"edit-customer",
+	"show-reports",
+	"record-unlisted",
 	"close-draft",        // () - Close currently loaded draft and release lock
 	"update-quantity",    // (lineRef, newQty, uom?) - Update line quantity
 	"remove-item",        // (lineRef, uom?) - Remove line from cart
@@ -1632,8 +1647,8 @@ async function confirmCheckoutReviewedOnly() {
 			uom: item.uom,
 			batch_no: item.batch_no || null,
 		}))
-		for (const { ref, uom } of dropped) {
-			cartStore.removeItem(ref, uom)
+		for (const { ref, uom, batch_no } of dropped) {
+			cartStore.removeItem(ref, uom, batch_no)
 		}
 		if (dropped.length > 0) {
 			showWarning(

@@ -24,6 +24,614 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that sells that item, which hid stock that was still returnable on invoices
   carrying the same item more than once
 
+## [3.0.0] - 2026-11-30
+
+A major version because the checkout API changed and unused server functions were removed.
+Run `bench migrate` and rebuild the POS frontend when upgrading.
+
+### Breaking changes
+- **Checkout API** (#453)
+  - `update_invoice` returns only the draft's name and totals, not the whole document
+  - `submit_invoice` receives the draft's name and loads the draft on the server; invoice fields sent by the client with a draft name are ignored
+  - Offline sync and returns still send a whole cart in one request
+- **Removed server functions** (#453): `cleanup_old_drafts`, `validate_cart_items`, `get_draft_invoices`, `delete_invoice`, `get_invoice_for_return`, `search_invoices_for_return`. None was called by the POS screen
+- **No automatic draft cleanup** (#453): a checkout that fails after its draft was saved leaves a draft Sales Invoice. Review and delete these by hand (Sales Invoice list: Draft, Is POS)
+- **Stock check** (#453): POS Next's own stock check is removed. ERPNext refuses a sale that would make stock negative when the invoice is submitted, unless Stock Settings or the Item allow negative stock
+
+### Added
+- **Checkout reliability** (#448, #449, #453)
+  - One sale per checkout: a retry, a double press or a late request returns the first sale instead of creating a second one (`client_request_id`)
+  - One draft per cart: pressing Pay again on an unchanged cart reuses its draft
+  - A lost connection during payment is remembered and re-checked; a banner reports when the earlier sale went through
+  - Two tabs of the same cashier and shift cannot check out at the same time
+  - Returns of the same invoice are processed one after the other and checked against what was already returned
+  - Step timing log for slow submits (`pos_next_perf.log`)
+- **Expenses in the POS screen** (#318), with a redesigned expense dialog, manager-authorized void and Shift History UI (#389)
+- **Offline batch and serial number selection** (#359)
+- **Coupons limited to specific Items, Item Groups or Brands** (#409)
+- **Friends & Family discount integration** (#439)
+- **Keyboard shortcuts** F4, F8 and F9 (#366), and a faster scanner and keyboard flow with clearer variant, batch and serial pickers (#426)
+- **Cart order setting**: newest item on top (#362)
+- **Sales person and coupon details** on the invoice display and print format (#381)
+- **Arabic translations that take priority in the POS**, and locale-aware dates and money (#424)
+- **Visual refresh**: readable product grid and a layout that fills the screen (#425); clearer cart lines, savings, gifts, coupons, payment and held invoices (#427)
+- **Optional apps** are detected on `/pos` through `window.posnext_app_flags` (#412), following the split of optional modules out of the core app (#360)
+
+### Changed
+- **Permissions** (#453): the checkout runs under the cashier's own permissions; `get_invoice` checks read permission on the invoice
+- **Refunds** (#453): clients send refund amounts as positive numbers; the sign is applied on the server
+- **Manual rate edits** (#453): the audit note is written by the server when the sale is submitted (new hidden field `pos_manual_rate_edits` on Sales Invoice)
+- **Coupon usage** is counted after the sale is final and no longer commits in the middle of a submit (#448)
+- **Sign-in requires HTTPS**, except in developer mode (#428)
+- Staging-only extras brought into develop: customer validation, report filter and a patch fix (#407)
+- README: instructions for installing the dependency apps (#378)
+
+### Fixed
+- **Database lock errors were swallowed during checkout** (#448): a deadlock could return success while the invoice was still a draft with no stock or accounting entries. Lock errors now fail the request and roll everything back
+- **Shift closing**: payments of partially paid invoices are counted in the reconciliation (#361)
+- **Credit**: a linked POS return credit was booked on the wrong invoice; session lock after shift open (#388)
+- **Offers and coupons**
+  - Line-level coupons stack on already discounted lines (#415)
+  - Coupon maximum discount cap is honoured on header coupons (#421)
+  - Same-item free gift is kept when the cart holds exactly the minimum quantity (#420, #429)
+  - Offer re-application loop (#416)
+  - Fixed-amount line discount stays fixed when the quantity changes (#431)
+  - Pricing rules and discounts are cleared for items without a valid promotion (#442)
+  - Stale offer state is cleared and Friends & Family is restored after a buy-X-get-Y offer stops applying (#445)
+  - The edit dialog sends the line's warehouse when checking for an active promotion (#450)
+  - Coupon filter dropdowns show above the overlay (#376)
+- **Cart and screen**
+  - The image of free gift items is shown in the cart (#422)
+  - The till no longer hangs off the bottom of the screen (#380)
+  - Item code settings are reflected in the POS screen (#377)
+  - The demo banner is loaded by its hashed URL (#379)
+- **Product management**: unchanged image paths no longer block saving a product (#371)
+- **POS Profile**: missing `cint` import for the credit sale setting (#373)
+- **Expenses**: the expense cache is not preloaded when POS expenses are disabled (#423)
+- **Translations**: Arabic rows for the new checkout messages (#453)
+
+### Security
+- `cleanup_old_drafts` let any logged-in user delete draft POS invoices without delete permission. It is removed (#453)
+- `get_invoice` returned an invoice to users without read permission and accepted filters in place of a name. Both are fixed (#453)
+- A browser can no longer change the customer, prices, totals or payments of a draft at submission (#453)
+
+### DevOps
+- CI runs on Python 3.11 (#451), the Node LTS and current GitHub actions (#454), pinned to Ubuntu 24.04 (#433), with `apt-get update` before installing the MariaDB client (#410)
+- Test-site-only benchmark tooling removed from the app (#452)
+- vite, vitest and vite-plugin-static-copy bumped to clear 6 Dependabot alerts (#418)
+
+## [2.0.0] - 2026-09-08
+
+### Added
+- **POS Shift History dialog** with filters and CSV export (#186, #357)
+- **POS product management** (#314)
+- Mobile number is mandatory when creating a customer (#336)
+- Coupon validation and customer selection improvements in the coupon dialog (#333)
+
+### Changed
+- Shift closing: payment counts default to 0 instead of empty (#299)
+- CI uses Node 22 (#369)
+
+### Fixed
+- Shift closing total reflects money collected, not invoiced (#312)
+
+## [1.17.0] - 2026-07-21
+
+### Added
+- **Credit sales** in invoice submission (#291) and pay on receivable accounts (#298, #302)
+- **One-time-per-customer offers** with tracking and redemption (#307, #319)
+- **Minimum and maximum discount** for pricing rules and promotional schemes (#329)
+- **Offline receipts** and improved invoice printing (#232)
+- Bank deposit information in the Payments and Cash Control report (#296)
+- Payment mode in the invoice listing (#286)
+- `allow_customer_credit_payment` in the settings (#305)
+- Default customer group and territory resolved from Selling Settings when creating a customer (#282, #284)
+- POS customizations (#297, #303), new hooks and manager desk setup (#290)
+
+### Changed
+- Single-database multi-company isolation removed in favour of ERPNext's own (#262, #270)
+- Permission query conditions updated for several doctypes (#252)
+
+### Fixed
+- POS Profile item scope hardened, with opt-in global items (#246)
+- Available credit is refetched when the dialog opens and no longer double-counted (#247)
+- Duplicate Product Bundle rows in Packed Items during save and submit (#248, #254)
+- Transaction-level promotional schemes apply in the POS, and item discounts are preserved on submit (#257, #263)
+- Date filtering in the Sales vs Shifts report (#189)
+- Customer dialog behaviour (#287) and demo banner 404s (#279)
+
+## [1.16.0] - 2026-04-01
+
+### Added
+- **Brands Filter** (#180)
+  - Filter items by brand in the POS item selector
+  - Brand handling integrated with POS Profile configuration
+  - Offline brand filtering support in IndexedDB cache
+
+- **Credit Return to Wallet** (#181)
+  - Return invoices can credit the refund amount to customer wallet
+  - Auto-create wallet on customer insert if wallet feature is enabled
+  - Reverse wallet transactions for return invoices (full and partial returns)
+
+- **POS-Only Pricing Rules** (#169)
+  - New "POS Only" checkbox for Promotional Schemes and Pricing Rules
+  - POS-only rules are automatically excluded from non-POS documents (desk, website)
+  - Module-level monkey-patch for `get_other_conditions` since no Frappe hook exists
+
+- **Sales Persons Offline Caching** (#174)
+  - Sales persons list cached for offline use
+  - Refresh button to manually reload sales persons
+
+- **POS Reports Suite** (#158, #171, #172)
+  - Sales vs Shifts Report with advanced analytics and chart visualization
+  - Payments and Cash Control Report with expected amounts and per-shift rows
+  - Inventory Impact and Fast Movers Report with improved filters
+  - Cashier Performance Report
+  - Offline Sync and System Health Report
+  - Eliminated double-counting across all reports by using Sales Invoice Reference
+
+- **Session Lock Screen** (#161)
+  - Configurable session lock with password protection
+  - Brute-force protection with progressive lockout
+  - Offline unlock fallback
+  - Persistence across page reloads via localStorage
+  - Disabled by default in POS Settings
+
+- **QZ Tray Silent Printing** (#143)
+  - Self-signed certificate generation and server-side signing
+  - Silent printing integration for receipt printers
+  - Arabic translations for QZ Tray UI
+
+- **Cart Sort & Filter** (#145)
+  - Sort dropdown for cart items
+
+- **Show Variants as Items** (#150, #153)
+  - New POS setting to display item variants directly in the item grid
+  - Configurable per POS Profile
+
+- **Require Actual Closing Amounts** (#159)
+  - Manual entry of actual closing amounts when closing shift (no auto-fill from expected)
+
+- **Shift Reopen Initialization** (#160)
+  - Default customer, warehouse, and offline cache properly initialized on shift reopen
+
+- **Overpayment Confirmation** (#187)
+  - Confirmation dialog when cashier enters payment amount exceeding invoice total
+  - Closing shift reconciliation fixes
+
+- **Allow User to Edit Rate** (#128)
+  - Backend validation and audit logging for manual rate edits
+  - Frontend rate tracking
+
+- **Draft Invoice Printing** (#213, #223)
+  - Print draft invoices from the Drafts dialog
+  - Customizable print header and footer
+
+- **Hide POS Actions When Shift is Closed** (#212, #226)
+  - POS action buttons and print hidden when no active shift
+
+- **Auto-Select Quantity in UOM Dialog** (#222)
+  - Quantity input auto-selected when UOM dialog opens for faster editing
+
+- **UOM Handling Refactor** (#225)
+  - Refactored UOM handling in EditItemDialog for better price and factor display
+
+- **Nexus POS Manager Role**
+  - New role for desk switching functionality
+  - "Switch To Desk" button in POS Sale page
+
+- **Ignore Pricing Rule Setting** (#185)
+  - `ignore_pricing_rule` configurable in POS Profile
+
+- **Item Group Search** (#183)
+  - Search items by item group name in POS search
+
+- **Custom Fields Migration** (#179)
+  - Convert custom fields and print format from fixtures to exported customizations
+
+### Changed
+- **Customer Search** (#208)
+  - Server-side search filtering on name, customer_name, mobile_no, email_id (was browse-only before)
+  - Customer creation routed through `pos_next.api.customers.create_customer` instead of generic `frappe.client.insert`
+
+- **Loyalty Program Assignment** (#208)
+  - Context-aware loyalty assignment using explicit company/POS Profile
+  - Ambiguity guard: skips auto-assignment when multiple different loyalty programs exist for the same company
+
+- **Coupon Discount Base** (#219)
+  - Coupon dialog now respects `apply_on` setting (Grand Total vs Net Total)
+  - Previously all coupons calculated against subtotal regardless of configuration
+
+- **Partial Payments** (#216)
+  - Payment Entry creation now uses ERPNext core `get_payment_entry()` instead of manual field construction
+  - Multi-currency support via core currency setup
+  - Batch payment creation wrapped in database savepoint for atomic rollback on failure
+
+- **Return Invoice Performance** (#174)
+  - Optimized return invoice creation path
+
+### Fixed
+- **Payment Amount Preservation** (#228)
+  - ERPNext's `set_missing_values()` no longer wipes cashier-entered payment amounts during invoice creation
+  - Root cause: ERPNext removed the `if not self.get("payments")` guard in `set_pos_fields()`, causing `update_multi_mode_option()` to run unconditionally
+  - Fix: use `set_missing_values(for_validate=True)` to skip the destructive payment rebuild
+
+- **Customer Credit Redemption** (#218)
+  - Frontend now preserves customer credit metadata through the POS submit flow
+  - `customer_credit_dict` and `redeemed_customer_credit` properly sent to backend
+  - Pure customer-credit POS sales (no cash/card payment) now submit correctly
+
+- **Credit Source Ownership Validation** (#221)
+  - Validates that credit source invoices/advances belong to the same customer and company as the target invoice
+  - Defense-in-depth checks at both validation and mutation layers
+  - Rejects non-Customer or non-Receive payment entries before advance allocation
+
+- **One-Use Coupon Enforcement** (#205)
+  - Coupon usage counted across both Sales Invoice and legacy POS Invoice doctypes
+  - Prevents reuse of one-use coupons even when previous usage was on a different document type
+
+- **Cross-Branch Return Payment Modes** (#177)
+  - Foreign payment modes remapped on cross-branch return invoices
+  - Desk form closing shift path also handles remapping
+
+- **Stock Validation** (#168)
+  - Stock validation enforced across all cart entry paths (manual add, barcode, offers)
+
+- **Barcode Matching** (#129)
+  - Changed barcode matching to exact match (was substring match, causing false positives)
+  - Barcode scan queue prevents lost items at rapid scanning speeds
+
+- **Free Item Handling** (#151, #152, #154, #155)
+  - Warehouse assignment from POS Profile for free items
+  - Free items that are different products handled correctly
+  - Deduplicate free items from `mixed_conditions` pricing rules
+  - Promotions list filtered to only show selling schemes
+
+- **Pricing Rule Filter** (#155)
+  - Guard `pos_only` pricing rule filter for sites without POS Next installed
+
+- **Discount Calculation**
+  - Fixed discount calculation for fixed amount coupons
+  - Draft cleanup restricted to only POS Sales Invoices
+
+- **POS Profile Cache**
+  - Cache invalidation when POS Profile is updated
+
+- **Warehouse Settings**
+  - Warehouse change event uses event bus instead of emit (fixes settings propagation)
+
+- **Inclusive Tax Returns**
+  - Return invoice processing correctly handles inclusive taxes
+
+### Security
+- **Credit Source Validation** (#221) — Prevents cross-customer/cross-company credit theft via client-supplied document names
+- **Atomic Coupon Consumption** — Coupon usage increment protected by `SELECT FOR UPDATE` row locking (merged via #205)
+- **Session Lock** — Brute-force protection with progressive lockout for session lock screen
+
+## [1.15.0] - 2026-02-06
+
+### Added
+- **Customer Credit Balance as Payment Method**
+  - New "Add to Customer Credit Balance" option in return dialog — cashiers can choose between cash refund or adding credit to customer balance
+  - Customer credit payment method — use positive credit balance (from returns/advances) as payment
+  - New `allow_customer_credit_payment` POS Setting to enable credit balance payments
+  - Race condition protection using SELECT FOR UPDATE for concurrent credit redemption
+  - Optimistic locking with modified timestamps to prevent stale credit usage
+  - Return type indicators in Invoice Details: blue "Added to Customer Credit" vs green "Cash Refund"
+  - Separated credit calculation: regular invoice outstanding (debt) vs return invoice credit, preventing double-counting
+
+- **Shift Duration Improvements**
+  - Timezone-safe shift duration calculation — server sends `server_now` timestamp, frontend computes elapsed time without timezone mismatch
+  - Multi-day shift display with proper formatting (e.g., "2 Days 3 Hours 15 Minutes")
+  - Full word time labels on desktop: Hours, Minutes, Seconds with proper singular/plural handling
+  - Shift timer pauses automatically when closing dialog is open
+  - Idle warning when shift closing dialog stays open for over 1 minute
+
+- **Enhanced Mobile Payment UI**
+  - Physical keyboard input support (0-9, decimal, backspace, Enter) for payment numpad
+  - Consistent payment method layout across cash and non-cash payment types
+  - Context-aware quick amounts: ceiling/rounded denominations for cash, exact fractional amounts for non-cash
+  - Quick amounts always visible with proper disabled states
+
+### Changed
+- **Sidebar Navigation**
+  - Settings button moved to bottom of sidebar for better visual hierarchy
+  - Removed empty Dashboard and Reports placeholder components
+
+- **Code Quality**
+  - Centralized `DEFAULT_CURRENCY` and `DEFAULT_LOCALE` constants, eliminating hardcoded "USD" and "en-US" strings
+  - Removed redundant credit sale check from `get_available_credit` API — fetching existing credit no longer requires credit sale to be enabled
+  - Removed duplicate return success message (was showing twice from both dialog and parent)
+
+### Fixed
+- **Returns & Refunds**
+  - Use `net_rate` for accurate return refund calculation, properly accounting for coupon and invoice-level discounts
+  - Display customer name and posting date in return dialog
+  - Calculate effective rate for refunds including taxes and discounts — customers refunded exactly what they paid
+
+- **Monetary Calculations**
+  - Use `roundCurrency` consistently across all payment, return, edit, and draft dialogs
+  - 3-decimal precision (`round3`) for rate calculations preventing floating-point rounding discrepancies
+  - Backend uses `flt(..., 3)` for rate calculations matching frontend precision
+  - Fixed decimal precision issues causing incorrect "PARTIAL PAYMENT" status on fully paid invoices
+
+- **Write-Off Feature**
+  - Implemented write-off for small remaining payment amounts with visual toggle UI
+  - Centralized currency rounding using Frappe's `flt()` as single source of truth
+
+- **Invoice History**
+  - Integrated ReturnInvoiceDialog directly into InvoiceHistoryDialog (no nested modals)
+  - Fixed pagination — "Load More" button now correctly appends results
+  - Changed invoice sorting from creation date to modified date
+  - Added `canCreateReturn()` check to hide return button for fully returned invoices
+
+- **Barcode**
+  - Handle absent barcode UOM price with proper conversion factor calculation
+  - Cache calculated prices for consistency across barcode operations
+
+- **ERPNext v15/v16 Compatibility**
+  - Support both `post_change_gl_entries` field locations (Accounts Settings vs Singles table)
+  - Support both v15 `make_gle_for_change_amount()` and v16 `get_gle_for_change_amount()` methods
+  - Convert `get_stock_availability` from SQL string to Query Builder for Frappe 16
+
+- **Shift Timer**
+  - Fixed negative shift duration (-1 Hours -60 Minutes) caused by timezone mismatch between server and browser
+
+- **Translations**
+  - Added Arabic, Indonesian, and Portuguese translations for all new features
+
+## [1.14.0] - 2026-01-25
+
+### Added
+- **Frappe 16 Compatibility**
+  - Converted SQL queries to Query Builder for full Frappe 16 support
+  - Updated item filtering conditions using Query Builder patterns
+  - Replaced pypika date functions with frappe.utils for date filtering
+
+- **Enhanced Barcode Support**
+  - Added POS Barcode Rules DocType for configurable barcode parsing
+  - Integrated barcode rules into POS Settings for centralized management
+  - Implemented resolved barcode handling for weighted and priced items
+  - Auto-select UOM based on single barcode presence
+  - Enhanced barcode resolution with POS profile settings integration
+  - Warehouse availability now supports barcode UOM conversion
+
+- **Offline Mode Enhancements**
+  - Added offline support for invoice history and unpaid invoices
+  - Cache batch/serial data for offline selection
+  - Enhanced Return Invoice dialog with offline support and optimizations
+  - Eager variant caching with offline verification
+  - Disable clear cache button when offline mode is active
+
+- **Sales Person Management**
+  - Enhanced sales person selection with validation and dropdown support
+  - Keep dropdown open for multiple sales person selection
+
+- **Permissions & Roles**
+  - Added new roles and permissions for system and sales managers
+  - Correct POS Settings permissions with create for managers
+  - Moved POSNext Cashier permissions from fixtures to DocType definitions
+
+- **Payment Improvements**
+  - Added exact amount mode for payment processing
+  - Optimized payment queries for better performance
+  - Added Arabic translations for payment dialog
+  - Extract shared constants and add payment composables
+  - Add toast queue system for better notification management
+
+- **Localization**
+  - Added Indonesian translations
+  - Updated terminology and translations
+  - Corrected CSV escaping and RTL toast positioning
+
+- **POS Settings**
+  - Added use_exact_amount field with validation
+
+### Changed
+- **Promotions UX**
+  - Improved item selection UX with searchable dropdowns
+  - Added clear all functionality for promotion items
+  - Expanded template items to include variants in eligibility check
+
+- **Code Quality**
+  - Improved code quality with shared utilities and consistent patterns
+  - Standardized pricing and submission functions across frontend and backend
+  - Replaced console.warn with logger utility
+  - Replaced silent exception handling with proper error logging
+
+### Fixed
+- **InvoiceCart**
+  - Prevented event propagation on quantity buttons and input fields
+
+- **Returns**
+  - Use ERPNext make_sales_return for proper sales_team handling
+  - Set update_outstanding_for_self=0 for proper credit note handling
+
+- **Batch Display**
+  - Show actual batch quantities instead of hardcoded 999
+
+- **Offers**
+  - Expanded template items to include variants in eligibility check
+
+- **Permissions**
+  - Preserve standard ERPNext role permissions in Custom DocPerm fixtures
+
+- **Payment**
+  - Added mutex protection to prevent duplicate invoice submissions
+
+- **User Display**
+  - Prevent undefined initials when name has trailing spaces
+
+- **Localization**
+  - Removed 'id' from default locales in get_allowed_locales_from_settings
+  - Fixed RTL toast positioning
+
+- **Info Toast**
+  - Added info toast type for informational messages
+
+### DevOps
+- Added stale issue/PR automation workflow
+- Added comprehensive issue templates
+- Added .claude/settings.json to gitignore
+
+## [1.13.0] - 2026-01-07
+
+### Added
+- **POSNext Cashier Role & Permissions**
+  - Created dedicated POSNext Cashier role for POS operations
+  - Added custom permissions for Customer, Bin, Item, and Warehouse doctypes
+  - Proper role-based access control for POS users
+
+- **Offline Invoice Sync Enhancement**
+  - Added deduplication mechanism for offline invoice synchronization
+  - Prevents duplicate invoice creation during sync recovery
+  - Defensive type checks and mutex for concurrent sync operations
+
+- **Return Invoice Improvements**
+  - Added item search functionality in Return Invoice Dialog
+  - Improved code quality and user experience for returns
+
+- **Shift Closing Enhancement**
+  - Return invoices now included in shift closing calculations
+  - More accurate end-of-day reporting
+
+### Changed
+- **Offers & Promotions Optimization**
+  - Optimized apply_offers with batch queries for better performance
+  - Added dynamic debounce for offer application
+  - Support for standalone pricing rules in apply_offers
+  - Validate min_qty against eligible item quantity instead of total cart
+  - Ensures offers fetched before processing in mobile view
+  - Added offline support for promotions with mixed conditions
+
+- **Cart & Payment Improvements**
+  - Corrected subtotal display for tax-inclusive mode
+  - Enhanced mobile responsiveness and dynamic sizing in PaymentDialog
+  - Restored Hold Order button functionality
+
+- **Internationalization**
+  - Fixed translation API and added missing translations
+  - Improved i18n coverage across the application
+
+- **Build & Dependencies**
+  - Updated frappe-ui imports to use proper exports
+  - Improved build compatibility
+
+### Fixed
+- **Offers System**
+  - Fixed min_qty validation to check eligible item quantity, not total cart
+  - Fixed standalone pricing rules not being applied correctly
+  - Fixed offers not being fetched before processing in mobile view
+
+- **Cart Display**
+  - Fixed subtotal display in tax-inclusive mode showing incorrect values
+
+- **Offline Sync**
+  - Added defensive type checks preventing sync errors
+  - Added mutex to prevent concurrent sync race conditions
+
+- **UI/UX**
+  - Fixed Hold Order button missing from cart (regression fix)
+  - Enhanced mobile responsiveness in PaymentDialog
+
+## [1.12.0] - 2025-12-18
+
+### Added
+- **Wallet & Loyalty Program System**
+  - Implement wallet functionality with loyalty points conversion
+  - Auto-assignment of loyalty programs for new customers
+  - Auto-assignment of loyalty program on sales invoice validation
+  - Partial payment support for wallet/loyalty points redemption
+  - Enable Loyalty Program as master switch in Wallet & Loyalty settings
+  - Comprehensive technical documentation for Wallet System
+
+- **Customer Search Enhancements**
+  - Enhanced customer search with autocomplete functionality
+  - Frequent customers display for quick selection
+  - Optimized click handler for instant response on frequent customers
+
+- **Sales Order Support in POS**
+  - Sales order settings and store methods exposure
+  - Delivery date selection integrated into payment flow
+  - Delivery date dialogue for order scheduling
+  - Dropdown menu for selecting between sales order and sales invoice
+
+- **POS Profile Management**
+  - Create, update, and delete POS profiles via API
+  - Whitelist decorators for POS profile functions
+  - Enforce user company association on profile creation
+  - Enhanced parameter parsing for profile operations
+
+- **Customer Management**
+  - Edit customer functionality directly from cart
+
+- **Payment Dialog Improvements**
+  - Two-column layout redesign with invoice summary
+  - Long-press payment with new composable
+  - Dynamic sizing and responsive design adjustments
+  - Enhanced credit balance and additional discount display
+  - Improved mobile UX
+
+- **Localization**
+  - Configurable language settings
+  - Brazilian Portuguese (pt-BR) support
+  - RTL-friendly SelectInput component
+
+- **Warehouse & Stock**
+  - Loading state and improved stock availability logic in WarehouseAvailabilityDialog
+  - Optimized bundle availability calculation across warehouses
+  - Improved stock visibility and translation in warehouse dialogs
+
+- **Draft Invoice Features**
+  - Print button for draft invoices
+  - Auto-save active cart when switching drafts
+
+- **Coupon Management**
+  - Validate coupon endpoint for gift cards
+  - Enhanced customer selection in coupon management
+
+- **Settings Organization**
+  - Split POS Settings into organized tabs
+
+### Changed
+- **Cart Operations**
+  - Refactored updateQuantity function to improve item removal logic
+  - Improved UOM selection UI and cart item handling
+
+- **POS Profile Handling**
+  - User company check utility moved to pos_next utilities
+  - Refactored payment, user, item group, and customer group handling in profile update
+  - Simplified profile creation with enhanced parameter parsing
+  - Cleaned up imports in POS profile API
+
+### Fixed
+- **Offers & Promotions**
+  - Race condition causing offers applied but cart not updating
+  - Made offer processing more dynamic and robust
+  - Enhanced offer management with automatic application and improved notifications
+
+- **Stock Validation**
+  - Fixed stock validation and double-add issue in ItemsSelector
+  - Skip stock validation for non-stock items
+
+- **RTL & Translation**
+  - RTL alignment and translation in ShiftOpeningDialog
+  - RTL overlap in OffersDialog badge positioning
+
+- **Drafts**
+  - Prevent draft deletion on load
+  - Populate drafts store to show drafts in Invoice Management
+
+- **Sales Order Compatibility**
+  - Fixed 'SalesOrder' object attribute errors (outstanding_amount, is_return, payments)
+  - Fixed "Value missing for Sales Order: Customer" error
+  - Fixed ReferenceError issues (usePOSCartStore, cartStore not defined)
+  - Fixed TypeError for NoneType multiplication with float
+  - Fixed sales order submission on checkout
+
+- **Payment Dialog RTL**
+  - Improved RTL support and mobile responsiveness in PaymentDialog
+
 ## [1.11.0] - 2025-12-07
 
 ### Added
@@ -640,7 +1248,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shift management
 - Stock tracking
 
-[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/BrainWise-DEV/POSNext/compare/v2.0.0...v3.0.0
+[2.0.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.17.0...v2.0.0
+[1.17.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.16.0...v1.17.0
+[1.16.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.15.0...v1.16.0
+[1.15.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.14.0...v1.15.0
+[1.14.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.13.0...v1.14.0
+[1.13.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.0...v1.13.0
+[1.12.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.8.0...v1.9.0

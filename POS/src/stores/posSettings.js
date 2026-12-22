@@ -1,23 +1,35 @@
-import { createResource } from "frappe-ui"
-import { defineStore } from "pinia"
-import { computed, ref } from "vue"
-import { useBootstrapStore } from "./bootstrap"
+import { createResource } from "frappe-ui";
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+import { useBootstrapStore } from "./bootstrap";
 
 export const usePOSSettingsStore = defineStore("posSettings", () => {
 	// State
 	const settings = ref({
 		pos_profile: "",
 		enabled: 0,
+		// Wallet & Loyalty Settings
+		enable_loyalty_program: 0,
+		default_loyalty_program: "",
+		wallet_account: "",
+		auto_create_wallet: 1,
+		loyalty_to_wallet: 1,
+		magento_loyalty_available: 0,
+		miraaya_installed: 0,
+		enable_customer_email_verification: 0,
 		// General Settings
 		max_discount_allowed: 0,
 		use_percentage_discount: 0,
 		allow_user_to_edit_additional_discount: 0,
 		allow_user_to_edit_item_discount: 1, // Allow item-level discounts
+		allow_user_to_edit_rate: 0, // Allow rate editing in edit dialog
 		disable_rounded_total: 1, // Disable rounding for accurate totals
 		allow_credit_sale: 0,
+		allow_customer_credit_payment: 0,
 		allow_return: 0,
 		allow_write_off_change: 0,
 		allow_partial_payment: 0,
+		use_exact_amount: 0,
 		// Display Settings
 		default_card_view: 0,
 		display_item_code: 0,
@@ -25,6 +37,8 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		hide_expected_amount: 0,
 		display_discount_percentage: 0,
 		display_discount_amount: 0,
+		show_variants_as_items: 0,
+		cart_lifo: 0,
 		// Operations
 		allow_sales_order: 0,
 		allow_select_sales_order: 0,
@@ -44,6 +58,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		// Printing
 		allow_print_last_invoice: 0,
 		silent_print: 0,
+		print_multiple_sales_persons: 0,
 		// Delivery
 		use_delivery_charges: 0,
 		auto_set_delivery_charges: 0,
@@ -70,178 +85,130 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		enable_sales_persons: "Disabled",
 		// Reports
 		enable_reports_in_posnext: 0,
-	})
+		// Security
+		enable_session_lock: 0,
+		session_lock_timeout: 5,
+	});
 
-	const isLoading = ref(false)
-	const isLoaded = ref(false)
+	const isLoading = ref(false);
+	const isLoaded = ref(false);
+
+	// Computed - Wallet & Loyalty Settings
+	const enableLoyaltyProgram = computed(() => Boolean(settings.value.enable_loyalty_program));
+	const defaultLoyaltyProgram = computed(() => settings.value.default_loyalty_program || "");
+	const walletAccount = computed(() => settings.value.wallet_account || "");
+	const autoCreateWallet = computed(() => Boolean(settings.value.auto_create_wallet));
+	const loyaltyToWallet = computed(() => Boolean(settings.value.loyalty_to_wallet));
+	const magentoLoyaltyAvailable = computed(() => Boolean(settings.value.magento_loyalty_available));
+	const miraayaInstalled = computed(() => Boolean(settings.value.miraaya_installed));
+	const customerEmailVerificationEnabled = computed(() =>
+		Boolean(Number(settings.value.enable_customer_email_verification)),
+	);
 
 	// Computed - General Settings
-	const isEnabled = computed(() => Boolean(settings.value.enabled))
-	const maxDiscountAllowed = computed(
-		() => Number.parseFloat(settings.value.max_discount_allowed) || 0,
-	)
-	const usePercentageDiscount = computed(() =>
-		Boolean(settings.value.use_percentage_discount),
-	)
+	const isEnabled = computed(() => Boolean(settings.value.enabled));
+	const maxDiscountAllowed = computed(() => Number.parseFloat(settings.value.max_discount_allowed) || 0);
+	const usePercentageDiscount = computed(() => Boolean(settings.value.use_percentage_discount));
 	const allowAdditionalDiscount = computed(() =>
 		Boolean(settings.value.allow_user_to_edit_additional_discount),
-	)
-	const allowItemDiscount = computed(() =>
-		Boolean(settings.value.allow_user_to_edit_item_discount),
-	)
-	const disableRoundedTotal = computed(() =>
-		Boolean(settings.value.disable_rounded_total),
-	)
-	const allowCreditSale = computed(() =>
-		Boolean(settings.value.allow_credit_sale),
-	)
-	const allowReturn = computed(() => Boolean(settings.value.allow_return))
-	const allowWriteOffChange = computed(() =>
-		Boolean(settings.value.allow_write_off_change),
-	)
-	const allowPartialPayment = computed(() =>
-		Boolean(settings.value.allow_partial_payment),
-	)
+	);
+	const allowItemDiscount = computed(() => Boolean(settings.value.allow_user_to_edit_item_discount));
+	const allowUserToEditRate = computed(() => Boolean(settings.value.allow_user_to_edit_rate));
+	const disableRoundedTotal = computed(() => Boolean(settings.value.disable_rounded_total));
+	const allowCreditSale = computed(() => Boolean(settings.value.allow_credit_sale));
+	const allowCustomerCreditPayment = computed(() =>
+		Boolean(settings.value.allow_customer_credit_payment),
+	);
+	const allowReturn = computed(() => Boolean(settings.value.allow_return));
+	const allowWriteOffChange = computed(() => Boolean(settings.value.allow_write_off_change));
+	const allowPartialPayment = computed(() => Boolean(settings.value.allow_partial_payment));
+	const useExactAmount = computed(() => Boolean(settings.value.use_exact_amount));
 
 	// Computed - Display Settings
-	const defaultCardView = computed(() =>
-		Boolean(settings.value.default_card_view),
-	)
-	const displayItemCode = computed(() =>
-		Boolean(settings.value.display_item_code),
-	)
-	const showCustomerBalance = computed(() =>
-		Boolean(settings.value.show_customer_balance),
-	)
-	const hideExpectedAmount = computed(() =>
-		Boolean(settings.value.hide_expected_amount),
-	)
-	const displayDiscountPercentage = computed(() =>
-		Boolean(settings.value.display_discount_percentage),
-	)
-	const displayDiscountAmount = computed(() =>
-		Boolean(settings.value.display_discount_amount),
-	)
+	const defaultCardView = computed(() => Boolean(settings.value.default_card_view));
+	const displayItemCode = computed(() => Boolean(settings.value.display_item_code));
+	const showCustomerBalance = computed(() => Boolean(settings.value.show_customer_balance));
+	const hideExpectedAmount = computed(() => Boolean(settings.value.hide_expected_amount));
+	const displayDiscountPercentage = computed(() => Boolean(settings.value.display_discount_percentage));
+	const displayDiscountAmount = computed(() => Boolean(settings.value.display_discount_amount));
+	const showVariantsAsItems = computed(() => Boolean(settings.value.show_variants_as_items));
+	const cartLifo = computed(() => Boolean(settings.value.cart_lifo));
 
 	// Computed - Operations
-	const allowSalesOrder = computed(() =>
-		Boolean(settings.value.allow_sales_order),
-	)
-	const allowSelectSalesOrder = computed(() =>
-		Boolean(settings.value.allow_select_sales_order),
-	)
-	const createOnlySalesOrder = computed(() =>
-		Boolean(settings.value.create_only_sales_order),
-	)
-	const allowReturnWithoutInvoice = computed(() =>
-		Boolean(settings.value.allow_return_without_invoice),
-	)
-	const allowFreeBatchReturn = computed(() =>
-		Boolean(settings.value.allow_free_batch_return),
-	)
-	const allowPrintDraftInvoices = computed(() =>
-		Boolean(settings.value.allow_print_draft_invoices),
-	)
+	const allowSalesOrder = computed(() => Boolean(settings.value.allow_sales_order));
+	const allowSelectSalesOrder = computed(() => Boolean(settings.value.allow_select_sales_order));
+	const createOnlySalesOrder = computed(() => Boolean(settings.value.create_only_sales_order));
+	const allowReturnWithoutInvoice = computed(() => Boolean(settings.value.allow_return_without_invoice));
+	const allowFreeBatchReturn = computed(() => Boolean(settings.value.allow_free_batch_return));
+	const allowPrintDraftInvoices = computed(() => Boolean(settings.value.allow_print_draft_invoices));
 	// When on, a newly held invoice is written as a Sales Invoice draft on the
 	// server instead of the browser's IndexedDB cache.
 	const allowServerSideDraftInvoice = computed(() =>
 		Boolean(settings.value.allow_server_side_draft_invoice),
-	)
+	);
 
 	// Computed - Pricing & Display
-	const decimalPrecision = computed(
-		() => Number.parseInt(settings.value.decimal_precision) || 2,
-	)
+	const decimalPrecision = computed(() => Number.parseInt(settings.value.decimal_precision) || 2);
 
 	// Computed - Customer Settings
 	const allowCustomerPurchaseOrder = computed(() =>
 		Boolean(settings.value.allow_customer_purchase_order),
-	)
+	);
 	const allowDuplicateCustomerNames = computed(() =>
 		Boolean(settings.value.allow_duplicate_customer_names),
-	)
-	const fetchCoupon = computed(() => Boolean(settings.value.fetch_coupon))
-	const autoApplyOffers = computed(() => Boolean(settings.value.auto_apply_offers))
+	);
+	const fetchCoupon = computed(() => Boolean(settings.value.fetch_coupon));
+	const autoApplyOffers = computed(() => Boolean(settings.value.auto_apply_offers));
 	/** Cart lines must be reviewed at checkout; unticked lines are removed after confirmation. */
-	const requireCartItemReview = computed(() =>
-		Boolean(settings.value.require_cart_item_review),
-	)
+	const requireCartItemReview = computed(() => Boolean(settings.value.require_cart_item_review));
 
 	// Computed - Printing
-	const allowPrintLastInvoice = computed(() =>
-		Boolean(settings.value.allow_print_last_invoice),
-	)
-	const silentPrint = computed(() => Boolean(settings.value.silent_print))
+	const allowPrintLastInvoice = computed(() => Boolean(settings.value.allow_print_last_invoice));
+	const silentPrint = computed(() => Boolean(settings.value.silent_print));
 
 	// Computed - Delivery
-	const useDeliveryCharges = computed(() =>
-		Boolean(settings.value.use_delivery_charges),
-	)
-	const autoSetDeliveryCharges = computed(() =>
-		Boolean(settings.value.auto_set_delivery_charges),
-	)
+	const useDeliveryCharges = computed(() => Boolean(settings.value.use_delivery_charges));
+	const autoSetDeliveryCharges = computed(() => Boolean(settings.value.auto_set_delivery_charges));
 
 	// Computed - Advanced Settings
-	const useLimitSearch = computed(() =>
-		Boolean(settings.value.use_limit_search),
-	)
-	const searchLimit = computed(
-		() => Number.parseInt(settings.value.search_limit) || 1000,
-	)
+	const useLimitSearch = computed(() => Boolean(settings.value.use_limit_search));
+	const searchLimit = computed(() => Number.parseInt(settings.value.search_limit) || 1000);
 	const allowSubmissionsInBackgroundJob = computed(() =>
 		Boolean(settings.value.allow_submissions_in_background_job),
-	)
-	const allowDeleteOfflineInvoice = computed(() =>
-		Boolean(settings.value.allow_delete_offline_invoice),
-	)
-	const allowChangePostingDate = computed(() =>
-		Boolean(settings.value.allow_change_posting_date),
-	)
+	);
+	const allowDeleteOfflineInvoice = computed(() => Boolean(settings.value.allow_delete_offline_invoice));
+	const allowChangePostingDate = computed(() => Boolean(settings.value.allow_change_posting_date));
 
 	// Computed - Miscellaneous
-	const inputQty = computed(() => Boolean(settings.value.input_qty))
-	const allowNegativeStock = computed(() =>
-		Boolean(settings.value.allow_negative_stock),
-	)
+	const inputQty = computed(() => Boolean(settings.value.input_qty));
+	const allowNegativeStock = computed(() => Boolean(settings.value.allow_negative_stock));
 
 	// Computed - Multiple MRP
-	const allowMultipleMrp = computed(() =>
-		Boolean(settings.value.allow_multiple_mrp),
-	)
+	const allowMultipleMrp = computed(() => Boolean(settings.value.allow_multiple_mrp));
 	// Computed - Loss of Order
-	const trackOrderLoss = computed(() =>
-		Boolean(settings.value.track_order_loss),
-	)
+	const trackOrderLoss = computed(() => Boolean(settings.value.track_order_loss));
 
 	// bt-autorider merge: exposes POS batch behavior added on bt-autorider.
 	const filterBatchesByPosWarehouse = computed(() =>
 		Boolean(settings.value.filter_batches_by_pos_warehouse),
-	)
-	const autoSelectSingleBatch = computed(() =>
-		Boolean(settings.value.auto_select_single_batch),
-	)
+	);
+	const autoSelectSingleBatch = computed(() => Boolean(settings.value.auto_select_single_batch));
 	const allowMultipleBatchesPerItem = computed(() =>
 		Boolean(settings.value.allow_multiple_batches_per_item),
-	)
+	);
 
 	// Computed - Sales Persons
-	const enableSalesPersons = computed(() =>
-		settings.value.enable_sales_persons !== "Disabled"
-	)
-	const salesPersonsMode = computed(() =>
-		settings.value.enable_sales_persons || "Disabled"
-	)
-	const isSingleSalesPerson = computed(() =>
-		settings.value.enable_sales_persons === "Single"
-	)
-	const isMultipleSalesPersons = computed(() =>
-		settings.value.enable_sales_persons === "Multiple"
-	)
+	const enableSalesPersons = computed(() => settings.value.enable_sales_persons !== "Disabled");
+	const salesPersonsMode = computed(() => settings.value.enable_sales_persons || "Disabled");
+	const isSingleSalesPerson = computed(() => settings.value.enable_sales_persons === "Single");
+	const isMultipleSalesPersons = computed(() => settings.value.enable_sales_persons === "Multiple");
 
 	// Computed - Reports
-	const enableReportsInPosNext = computed(() =>
-		Boolean(settings.value.enable_reports_in_posnext),
-	)
+	const enableReportsInPosNext = computed(() => Boolean(settings.value.enable_reports_in_posnext));
+
+	// Computed - Security
+	const enableSessionLock = computed(() => Boolean(settings.value.enable_session_lock));
+	const sessionLockTimeout = computed(() => Number.parseInt(settings.value.session_lock_timeout) || 5);
 
 	// Resource
 	const settingsResource = createResource({
@@ -253,57 +220,49 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		makeParams(params) {
 			return {
 				pos_profile: params?.pos_profile || settings.value.pos_profile,
-			}
+			};
 		},
 		onSuccess(data) {
-			console.log('[POSSettings Store] Loaded settings:', data)
 			if (data) {
-				Object.assign(settings.value, data)
-				console.log('[POSSettings Store] Updated settings.value:', settings.value)
-				console.log('[POSSettings Store] allowPartialPayment computed:', Boolean(settings.value.allow_partial_payment))
-				isLoaded.value = true
+				Object.assign(settings.value, data);
+				isLoaded.value = true;
 			}
-			isLoading.value = false
+			isLoading.value = false;
 		},
 		onError(error) {
-			console.error("Failed to load POS Settings:", error)
-			isLoading.value = false
+			isLoading.value = false;
 		},
-	})
+	});
 
 	// Actions
 	async function loadSettings(posProfile) {
 		if (!posProfile) {
-			console.warn("Cannot load POS Settings: POS Profile not provided")
-			return false
+			return false;
 		}
 
-		isLoading.value = true
-		settings.value.pos_profile = posProfile
+		isLoading.value = true;
+		settings.value.pos_profile = posProfile;
 
 		// OPTIMIZATION: Check if bootstrap has preloaded the settings
 		try {
-			const bootstrapStore = useBootstrapStore()
-			const preloadedSettings = bootstrapStore.getPreloadedPOSSettings()
+			const bootstrapStore = useBootstrapStore();
+			const preloadedSettings = bootstrapStore.getPreloadedPOSSettings();
 			if (preloadedSettings && Object.keys(preloadedSettings).length > 0) {
-				console.log('[POSSettings Store] Using preloaded settings from bootstrap:', preloadedSettings)
-				Object.assign(settings.value, preloadedSettings)
-				isLoaded.value = true
-				isLoading.value = false
-				return true
+				Object.assign(settings.value, preloadedSettings);
+				isLoaded.value = true;
+				isLoading.value = false;
+				return true;
 			}
-		} catch (error) {
+		} catch {
 			// Bootstrap store may not be available, fall through to API call
-			console.log('[POSSettings Store] Bootstrap not available, fetching from API')
 		}
 
 		// Fallback to API call
 		try {
-			await settingsResource.submit({ pos_profile: posProfile })
-			return true
-		} catch (error) {
-			console.error("Error loading POS Settings:", error)
-			return false
+			await settingsResource.submit({ pos_profile: posProfile });
+			return true;
+		} catch {
+			return false;
 		}
 	}
 
@@ -311,21 +270,36 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		settings.value = {
 			pos_profile: "",
 			enabled: 0,
+			// Wallet & Loyalty Settings
+			enable_loyalty_program: 0,
+			default_loyalty_program: "",
+			wallet_account: "",
+			auto_create_wallet: 1,
+			loyalty_to_wallet: 1,
+			magento_loyalty_available: 0,
+			miraaya_installed: 0,
+			enable_customer_email_verification: 0,
+			// General Settings
 			max_discount_allowed: 0,
 			use_percentage_discount: 0,
 			allow_user_to_edit_additional_discount: 0,
 			allow_user_to_edit_item_discount: 1,
+			allow_user_to_edit_rate: 0,
 			disable_rounded_total: 1,
 			allow_credit_sale: 0,
+			allow_customer_credit_payment: 0,
 			allow_return: 0,
 			allow_write_off_change: 0,
 			allow_partial_payment: 0,
+			use_exact_amount: 0,
 			default_card_view: 0,
-			display_item_code: 0,
+			display_item_code: 1,
 			show_customer_balance: 0,
 			hide_expected_amount: 0,
 			display_discount_percentage: 0,
 			display_discount_amount: 0,
+			show_variants_as_items: 0,
+			cart_lifo: 0,
 			allow_sales_order: 0,
 			allow_select_sales_order: 0,
 			create_only_sales_order: 0,
@@ -341,6 +315,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 			require_cart_item_review: 0,
 			allow_print_last_invoice: 0,
 			silent_print: 0,
+			print_multiple_sales_persons: 0,
 			use_delivery_charges: 0,
 			auto_set_delivery_charges: 0,
 			use_limit_search: 0,
@@ -357,8 +332,11 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 			filter_batches_by_pos_warehouse: 1,
 			auto_select_single_batch: 1,
 			enable_sales_persons: "Disabled",
-		}
-		isLoaded.value = false
+			// Security
+			enable_session_lock: 0,
+			session_lock_timeout: 5,
+		};
+		isLoaded.value = false;
 	}
 
 	/**
@@ -368,10 +346,10 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 */
 	function validateDiscount(discountPercentage) {
 		if (!isEnabled.value || maxDiscountAllowed.value === 0) {
-			return true // No restriction if settings disabled or max = 0
+			return true; // No restriction if settings disabled or max = 0
 		}
 
-		return discountPercentage <= maxDiscountAllowed.value
+		return discountPercentage <= maxDiscountAllowed.value;
 	}
 
 	/**
@@ -379,7 +357,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 * @returns {boolean} - True if negative stock is allowed
 	 */
 	function isNegativeStockAllowed() {
-		return Boolean(settings.value.allow_negative_stock)
+		return Boolean(settings.value.allow_negative_stock);
 	}
 
 	/**
@@ -387,7 +365,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 * @returns {boolean} - True if stock validation should prevent negative stock
 	 */
 	function shouldEnforceStockValidation() {
-		return !Boolean(settings.value.allow_negative_stock)
+		return !Boolean(settings.value.allow_negative_stock);
 	}
 
 	/**
@@ -399,7 +377,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 * @returns {boolean}
 	 */
 	function allowsMultipleMrp() {
-		return isEnabled.value && Boolean(settings.value.allow_multiple_mrp)
+		return isEnabled.value && Boolean(settings.value.allow_multiple_mrp);
 	}
 
 	/**
@@ -412,10 +390,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 * @returns {boolean}
 	 */
 	function shouldRecordOrderLoss() {
-		return (
-			isEnabled.value &&
-			Boolean(settings.value.track_order_loss)
-		)
+		return isEnabled.value && Boolean(settings.value.track_order_loss);
 	}
 
 	/**
@@ -423,7 +398,7 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 * @returns {number} - 0 means no limit
 	 */
 	function orderLossMaxDemandQty() {
-		return Number(settings.value.order_loss_max_demand_qty) || 0
+		return Number(settings.value.order_loss_max_demand_qty) || 0;
 	}
 
 	/**
@@ -433,25 +408,19 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	 */
 	async function reloadSettings() {
 		if (!settings.value.pos_profile) {
-			console.warn("Cannot reload POS Settings: POS Profile not set")
-			return false
+			return false;
 		}
 
-		isLoading.value = true
+		isLoading.value = true;
 
 		try {
-			// submit() rather than reload(): reload() replays the previous params,
-			// and there may not have been a previous call when the initial load
-			// came from the bootstrap preload.
-			await settingsResource.submit({
-				pos_profile: settings.value.pos_profile,
-			})
-			return true
-		} catch (error) {
-			console.error("Error reloading POS Settings:", error)
-			return false
+			// Use submit with pos_profile to ensure proper reload
+			await settingsResource.submit({ pos_profile: settings.value.pos_profile });
+			return true;
+		} catch {
+			return false;
 		} finally {
-			isLoading.value = false
+			isLoading.value = false;
 		}
 	}
 
@@ -461,17 +430,30 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		isLoading,
 		isLoaded,
 
+		// Computed - Wallet & Loyalty Settings
+		enableLoyaltyProgram,
+		defaultLoyaltyProgram,
+		walletAccount,
+		autoCreateWallet,
+		loyaltyToWallet,
+		magentoLoyaltyAvailable,
+		miraayaInstalled,
+		customerEmailVerificationEnabled,
+
 		// Computed - General Settings
 		isEnabled,
 		maxDiscountAllowed,
 		usePercentageDiscount,
 		allowAdditionalDiscount,
 		allowItemDiscount,
+		allowUserToEditRate,
 		disableRoundedTotal,
 		allowCreditSale,
+		allowCustomerCreditPayment,
 		allowReturn,
 		allowWriteOffChange,
 		allowPartialPayment,
+		useExactAmount,
 
 		// Computed - Display Settings
 		defaultCardView,
@@ -480,6 +462,8 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		hideExpectedAmount,
 		displayDiscountPercentage,
 		displayDiscountAmount,
+		showVariantsAsItems,
+		cartLifo,
 
 		// Computed - Operations
 		allowSalesOrder,
@@ -532,6 +516,10 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		// Computed - Reports
 		enableReportsInPosNext,
 
+		// Computed - Security
+		enableSessionLock,
+		sessionLockTimeout,
+
 		// Actions
 		loadSettings,
 		reloadSettings,
@@ -543,5 +531,5 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		trackOrderLoss,
 		shouldRecordOrderLoss,
 		orderLossMaxDemandQty,
-	}
-})
+	};
+});

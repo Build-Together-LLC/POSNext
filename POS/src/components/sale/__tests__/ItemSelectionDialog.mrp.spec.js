@@ -21,7 +21,8 @@ vi.mock("frappe-ui", () => ({
 	},
 	createResource: () => ({ reload: vi.fn(), submit: vi.fn() }),
 }))
-vi.mock("@/utils/currency", () => ({
+vi.mock("@/utils/currency", async (importOriginal) => ({
+	...(await importOriginal()),
 	formatCurrency: (v) => `₹ ${Number(v).toFixed(2)}`,
 }))
 
@@ -63,7 +64,7 @@ async function mountDialog(props = {}) {
 
 // The confirm button, as rendered by the stubbed frappe-ui Button.
 const confirmButton = (wrapper) =>
-	wrapper.findAll("button").find((b) => b.text() === "Add to Cart")
+	wrapper.get('button[aria-label="Add to Cart"]')
 
 describe("ItemSelectionDialog — choosing which MRP to bill at", () => {
 	it("offers every MRP the item is stocked under", async () => {
