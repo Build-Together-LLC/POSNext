@@ -174,7 +174,7 @@
 
 <script setup>
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
-import { printDraftReceipt } from "@/utils/printInvoice"
+import { openDraftPrintWindow, printDraftReceipt } from "@/utils/printInvoice"
 import { useToast } from "@/composables/useToast"
 import { usePOSDraftsStore } from "@/stores/posDrafts"
 import { usePOSShiftStore } from "@/stores/posShift"
@@ -257,6 +257,12 @@ async function loadDrafts() {
 }
 
 async function handlePrintDraft(draft) {
+	const printWindow = openDraftPrintWindow()
+	if (!printWindow) {
+		showError(__("Allow pop-ups to print this draft"))
+		return
+	}
+
 	try {
 		// Server drafts are listed as summaries - fetch the full cart so the
 		// receipt prints real rates, discounts and UOMs.
@@ -285,8 +291,9 @@ async function handlePrintDraft(draft) {
 			is_draft: true,
 			docstatus: 0,
 		}
-		printDraftReceipt(invoiceData)
+		await printDraftReceipt(invoiceData, printWindow)
 	} catch (error) {
+		printWindow.close()
 		console.error("Error printing draft:", error)
 		showError(__("Failed to print draft"))
 	}

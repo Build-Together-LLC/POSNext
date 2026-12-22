@@ -4,6 +4,40 @@ import { isOffline } from "@/utils/offline";
 
 const log = logger.create("PrintInvoice");
 
+export function openDraftPrintWindow() {
+	const printWindow = window.open("", "_blank", "width=800,height=600");
+	if (!printWindow) return null;
+
+	printWindow.document.write(
+		"<html><body style='font-family:sans-serif;padding:24px;color:#555'>Preparing draft…</body></html>"
+	);
+	printWindow.document.close();
+	return printWindow;
+}
+
+async function printDraftDocument(printWindow, html, title) {
+	if (printWindow.closed) return false;
+	const doc = printWindow.document;
+	doc.open();
+	doc.write(html);
+	doc.close();
+	doc.title = title;
+	printWindow.focus();
+
+	if (doc.readyState !== "complete") {
+		await new Promise((resolve) => printWindow.addEventListener("load", resolve, { once: true }));
+	}
+	await doc.fonts?.ready;
+	if (printWindow.closed) return false;
+	await new Promise((resolve) =>
+		printWindow.requestAnimationFrame(() => printWindow.requestAnimationFrame(resolve))
+	);
+	if (printWindow.closed) return false;
+
+	printWindow.print();
+	return true;
+}
+
 /**
  * bt-autorider merge: draft receipts can use the POS Profile print format,
  * matching Autorider's POS print flow instead of always using the client fallback.
@@ -13,19 +47,14 @@ const log = logger.create("PrintInvoice");
  * client-side receipt when offline or on error.
  * @param {Object} invoiceData - Draft data (customer, company, pos_profile, items)
  */
-export async function printDraftReceipt(invoiceData) {
-	if (isOffline()) {
-		return printInvoiceCustom(invoiceData);
-	}
-
-	const printWindow = window.open("", "_blank", "width=800,height=600");
+export async function printDraftReceipt(invoiceData, printWindow = openDraftPrintWindow()) {
 	if (!printWindow) {
 		log.error("Failed to open print window");
 		return false;
 	}
-	printWindow.document.write(
-		"<html><body style='font-family:sans-serif;padding:24px;color:#555'>Preparing draft…</body></html>"
-	);
+	if (isOffline()) {
+		return printInvoiceCustom(invoiceData, printWindow);
+	}
 
 	try {
 		const resolved = await resolvePrintFormat(invoiceData);
@@ -59,6 +88,13 @@ export async function printDraftReceipt(invoiceData) {
 			invoice_data: JSON.stringify(payload),
 		});
 
+		if (typeof html !== "string") throw new Error("Invalid draft print response");
+		const body = new DOMParser().parseFromString(html, "text/html").body;
+		body.querySelectorAll("script, style").forEach((node) => node.remove());
+		if (!body.textContent.trim() && !body.querySelector("img, svg")) {
+			throw new Error("The draft print format returned no content");
+		}
+
 		// get_print returns relative /assets CSS links; add <base> so they resolve
 		// in this blank window and the print stylesheet loads (matches /printview).
 		const baseTag = `<base href="${window.location.origin}/">`;
@@ -66,20 +102,10 @@ export async function printDraftReceipt(invoiceData) {
 			? html.replace("<head>", `<head>${baseTag}`)
 			: baseTag + html;
 
-		printWindow.document.open();
-		printWindow.document.write(html);
-		printWindow.document.close();
-		printWindow.document.title = invoiceData.name || "DRAFT";
-
-		setTimeout(() => {
-			printWindow.focus();
-			printWindow.print();
-		}, 300);
-		return true;
+		return await printDraftDocument(printWindow, html, invoiceData.name || "DRAFT");
 	} catch (error) {
 		log.warn("Server draft render failed, using client fallback:", error);
-		printWindow.close();
-		return printInvoiceCustom(invoiceData);
+		return printInvoiceCustom(invoiceData, printWindow);
 	}
 }
 
@@ -162,7 +188,7 @@ export async function printInvoice(invoiceData, printFormat = null, letterhead =
  * @param {Array} invoiceData.payments - Payment records
  * @param {number} invoiceData.grand_total - Invoice total amount
  */
-export function printInvoiceCustom(invoiceData) {
+export function printInvoiceCustom(invoiceData, draftWindow = null) {
 	const isDraft =
 		invoiceData.is_draft ||
 		invoiceData.docstatus === 0 ||
@@ -171,7 +197,7 @@ export function printInvoiceCustom(invoiceData) {
 			(invoiceData.name.startsWith("DRAFT") || invoiceData.name === "DRAFT"));
 
 	if (isDraft) {
-		const printWindow = window.open("", "_blank", "width=800,height=600");
+		const printWindow = draftWindow || openDraftPrintWindow();
 		if (!printWindow) {
 			log.error("Failed to open print window");
 			return false;
@@ -369,13 +395,7 @@ ${itemRowsHtml}
 </body>
 </html>`;
 
-		printWindow.document.write(printContent);
-		printWindow.document.close();
-		setTimeout(() => {
-			printWindow.focus();
-			printWindow.print();
-		}, 250);
-		return true;
+		return printDraftDocument(printWindow, printContent, invoiceNo);
 	}
 
 	// Open print window with receipt size dimensions (80mm ≈ 302px at 96 DPI)

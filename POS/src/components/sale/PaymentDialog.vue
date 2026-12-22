@@ -1439,7 +1439,7 @@ watch(
 	},
 )
 
-function printDraftInvoice() {
+async function printDraftInvoice() {
 	try {
 		// Calculate the additional discount percentage if any
 		const additionalDiscountPercentage = props.subtotal > 0 ? (props.additionalDiscount / props.subtotal) * 100 : 0
@@ -1464,7 +1464,9 @@ function printDraftInvoice() {
 			is_draft: true,
 			docstatus: 0,
 		}
-		printDraftReceipt(invoiceData)
+		if (!(await printDraftReceipt(invoiceData))) {
+			showWarning(__("Failed to print draft invoice"))
+		}
 	} catch (error) {
 		console.error("Error printing draft invoice:", error)
 		showWarning(__("Failed to print draft invoice"))
