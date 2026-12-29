@@ -23,7 +23,6 @@ import { useEditLock } from "@/composables/useEditLock"
 import { usePOSCartStore } from "@/stores/posCart"
 import { usePOSOrderLossStore } from "@/stores/orderLoss"
 import { usePOSOffersStore } from "@/stores/posOffers"
-import { useSerialNumberStore } from "@/stores/serialNumber";
 import { usePOSSettingsStore } from "@/stores/posSettings"
 import { usePermissions } from "@/composables/usePermissions"
 import { defineStore } from "pinia"
@@ -49,7 +48,6 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 	const editLock = useEditLock()
 
 	const settingsStore = usePOSSettingsStore()
-	const serialStore = useSerialNumberStore()
 	const cartStore = usePOSCartStore()
 	const orderLossStore = usePOSOrderLossStore()
 	const offersStore = usePOSOffersStore()
@@ -328,7 +326,6 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 		posProfile,
 		appliedOffers = [],
 		draftId = null,
-		appliedCoupon = null,
 	) {
 		if (invoiceItems.length === 0) {
 			showWarning(__("Cannot save an empty cart as draft"))
@@ -367,7 +364,6 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 
 			const payload = cartStore.buildInvoicePayload({
 				includePayments: false,
-				items: invoiceItems,
 			})
 
 			if (payload.items.length === 0) {
@@ -412,7 +408,6 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 					// resuming (and promoting an offline hold) restores the same sale.
 					additional_discount: cartStore.additionalDiscount || 0,
 					coupon_code: cartStore.couponCode || null,
-					applied_coupon: appliedCoupon?.line_level || appliedCoupon?.apply_coupon_on === "Item" || appliedCoupon?.is_line_level ? appliedCoupon : null,
 					// Null unless this cart came from a server draft.
 					invoice_name: boundInvoice,
 					cart_session_id: orderLossStore.sessionId,
@@ -498,7 +493,6 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 				modified: source.modified || null,
 				additional_discount: source.additional_discount || 0,
 				coupon_code: source.coupon_code || null,
-				applied_coupon: source.applied_coupon || null,
 			}
 		} catch (error) {
 			console.error("Error loading draft:", error)
@@ -708,7 +702,7 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 		}
 	}
 
-	async function deleteDraftById(draftId, { returnSerials = false } = {}) {
+	async function deleteDraftById(draftId) {
 		const hasPermission = await checkPermission("Sales Invoice", "delete")
 		if (!hasPermission) {
 			showError(__("You don't have permission to delete draft invoices"))
@@ -736,13 +730,6 @@ export const usePOSDraftsStore = defineStore("posDrafts", () => {
 				await deleteServerDraft(boundInvoiceName(draft) || draftId)
 			} else {
 				await deleteDraft(draft?.draft_id || draftId)
-				if (returnSerials) {
-					for (const item of draft?.items || []) {
-						if (item.has_serial_no && item.serial_no) {
-							serialStore.returnSerials(item.item_code, item.serial_no)
-						}
-					}
-				}
 
 				// Drop the Sales Invoice this cached hold was standing in for,
 				// otherwise it resurfaces as a server draft on the next load.

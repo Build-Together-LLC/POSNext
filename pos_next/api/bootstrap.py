@@ -1,307 +1,266 @@
+# -*- coding: utf-8 -*-
 # Copyright (c) 2024, POS Next and contributors
 # For license information, please see license.txt
 
 """
-Bootstrap API - POS Application Startup Data
+Bootstrap API - Optimized initial data loading
 
-This module provides a single API endpoint that fetches all data needed
-to initialize the POS application. Instead of making 5+ sequential API calls,
-the frontend fetches everything in one request.
+This endpoint combines multiple API calls into a single request to reduce
+initial page load time. Instead of making 5+ sequential API calls, the
+frontend can fetch all initial data in one request.
 
-Data Returned:
-    - can_switch_to_desk: True if user has role "Nexus POS Manager" (desk link in POS)
-    - locale: User's language preference (e.g., "en", "ar")
-    - precision: Number formatting settings from System Settings
-        - currency: Decimal places for totals (default: 2)
-        - float: Decimal places for rates/quantities (default: 3)
-        - rounding_method: "Banker's Rounding" or "Commercial Rounding"
-        - number_format: Pattern like "#,###.##"
-    - shift: Current open POS Opening Shift (if any)
-    - pos_profile: POS Profile configuration
-    - pos_settings: POS-specific settings
-    - payment_methods: Available payment methods
-
-Performance: ~300-500ms faster than multiple API calls
+Performance improvement: ~300-500ms faster initial load
 """
 
 import frappe
 from frappe import _
-from frappe.query_builder import DocType
-from frappe.query_builder.functions import Coalesce
-from frappe.utils import get_system_timezone
-
-from pos_next.api.constants import DEFAULT_POS_SETTINGS, POS_SETTINGS_FIELDS, merge_pos_settings
 
 
 @frappe.whitelist()
 def get_initial_data():
 	"""
-	Fetch all initial data needed for POS application startup.
+	Get all initial data needed for POS application startup.
 
-	This is the main bootstrap endpoint called when the POS app loads.
-	It combines multiple data sources into a single response.
+	Combines the following into a single API call:
+	- User language preference
+	- Current open shift (if any)
+	- POS Profile data (if shift is open)
+	- POS Settings (if shift is open)
+	- Payment methods (if shift is open)
 
 	Returns:
-		dict: {
-			success: bool,
-			site_name: str,
-			locale: str,
-			precision: dict,
-			can_switch_to_desk: bool,
-			shift: dict | None,
-			pos_profile: dict | None,
-			pos_settings: dict | None,
-			payment_methods: list
-		}
-
-	Raises:
-		AuthenticationError: If user is not logged in (Guest)
+		dict: Combined initial data for POS startup
 	"""
+	# Check authentication
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Authentication required"), frappe.AuthenticationError)
 
+	try:
+		from pos_next.install import install_fixtures
+		install_fixtures(quiet=True)
+	except Exception:
+		pass
+
 	result = {
 		"success": True,
-		"site_name": frappe.local.site,
+		"locale": get_user_language(),
+		# bt-autorider merge: expose roles so the POS UI can gate discount edits.
 		"user_roles": frappe.get_roles(frappe.session.user),
-		"locale": _get_user_language(),
-		"precision": _get_precision_settings(),
-		"system_timezone": get_system_timezone(),
-		"can_switch_to_desk": "Nexus POS Manager" in frappe.get_roles(),
 		"shift": None,
 		"pos_profile": None,
 		"pos_settings": None,
 		"payment_methods": [],
 	}
 
-	# Get open shift - if no shift, return early with defaults
-	shift = _get_open_shift()
-	if not shift:
-		return result
+	# Check for open shift
+	shift_data = check_opening_shift()
 
-	pos_profile = shift["pos_profile_doc"]
-	pos_profile_name = pos_profile.name
+	if shift_data:
+		result["shift"] = {
+			"name": shift_data["pos_opening_shift"].name,
+			"pos_profile": shift_data["pos_opening_shift"].pos_profile,
+			"period_start_date": str(shift_data["pos_opening_shift"].period_start_date),
+			"status": shift_data["pos_opening_shift"].status,
+		}
 
-	result["shift"] = {
-		"name": shift["name"],
-		"pos_profile": pos_profile_name,
-		"period_start_date": str(shift["period_start_date"]),
-		"status": shift["status"],
-	}
+		pos_profile_name = shift_data["pos_opening_shift"].pos_profile
 
-	result["pos_profile"] = {
-		"name": pos_profile.name,
-		"company": pos_profile.company,
-		"currency": pos_profile.currency,
-		"warehouse": pos_profile.warehouse,
-		"selling_price_list": pos_profile.selling_price_list,
-		"customer": pos_profile.customer,
-		"write_off_account": pos_profile.write_off_account,
-		"write_off_cost_center": pos_profile.write_off_cost_center,
-		"write_off_limit": pos_profile.write_off_limit or 0,
-		"print_format": pos_profile.get("print_format"),
-		"auto_print": pos_profile.get("print_receipt_on_order_complete", 0),
-		"country": pos_profile.get("country"),
-		"ignore_pricing_rule": pos_profile.ignore_pricing_rule or 0,
-		"posa_allow_pos_expense": pos_profile.get("posa_allow_pos_expense") or 0,
-		"posa_maximum_expense_amount": pos_profile.get("posa_maximum_expense_amount") or 0,
-		# POS Profile "Allow F&F" (custom field owned by posnext_promotions). Missing
-		# (field not installed) or blank counts as allowed; only an explicit 0 turns
-		# Friends & Family off for the profile.
-		"allow_friends_family": _allow_friends_family(pos_profile),
-	}
+		# Get POS Profile data
+		result["pos_profile"] = get_pos_profile_data(pos_profile_name)
 
-	result["pos_settings"] = _get_pos_settings(pos_profile)
-	result["payment_methods"] = _get_payment_methods(pos_profile_name)
-	result["authorization_policy"] = _get_authorization_policy(pos_profile_name)
-	result["authorization_pin_length"] = _get_authorization_pin_length()
+		# Get POS Settings
+		result["pos_settings"] = get_pos_settings(pos_profile_name)
+
+		# Get Payment Methods
+		result["payment_methods"] = get_payment_methods(pos_profile_name)
 
 	return result
 
 
-# =============================================================================
-# Private Helper Functions
-# =============================================================================
+def get_user_language():
+	"""Get the language preference for the current user"""
+	language = frappe.db.get_value("User", frappe.session.user, "language") or "en"
+	return language.lower()
 
 
-def _allow_friends_family(pos_profile) -> int:
-	value = pos_profile.get("allow_friends_family")
-	return 1 if value is None or value == "" else (1 if int(value or 0) else 0)
+def check_opening_shift():
+	"""Check if user has an open shift"""
+	user = frappe.session.user
 
-
-def _get_authorization_policy(pos_profile_name):
-	try:
-		from pos_next.api.authorization import get_authorization_policy
-
-		return get_authorization_policy(pos_profile_name)
-	except Exception:
-		frappe.log_error(frappe.get_traceback(), "Get Authorization Policy Error")
-		return {}
-
-
-def _get_authorization_pin_length():
-	try:
-		from pos_next.authorization import pin as pin_store
-
-		return pin_store.pin_length()
-	except Exception:
-		frappe.log_error(frappe.get_traceback(), "Get Authorization PIN Length Error")
-		return 4
-
-
-def _get_user_language():
-	"""
-	Get user's language preference from User doctype.
-
-	Returns:
-		str: Language code in lowercase (e.g., "en", "ar", "de")
-	"""
-	lang = frappe.db.get_value("User", frappe.session.user, "language")
-	return (lang or "en").lower()
-
-
-def _get_precision_settings():
-	"""
-	Get precision and formatting settings from System Settings.
-
-	Fetches all settings in a single query for performance.
-	These settings ensure frontend calculations match ERPNext exactly.
-
-	Returns:
-		dict: {
-			currency: int - Decimal places for currency totals (default: 2)
-			float: int - Decimal places for rates/quantities (default: 3)
-			rounding_method: str - "Banker's Rounding" or "Commercial Rounding"
-			number_format: str - Number format pattern (e.g., "#,###.##")
-		}
-	"""
-	settings = frappe.db.get_value(
-		"System Settings",
-		"System Settings",
-		["currency_precision", "float_precision", "rounding_method", "number_format"],
-		as_dict=True,
-	)
-
-	return {
-		"currency": int(settings.currency_precision) if settings.currency_precision else 2,
-		"float": int(settings.float_precision) if settings.float_precision else 3,
-		"rounding_method": settings.rounding_method,
-		"number_format": settings.number_format,
-	}
-
-
-def _get_open_shift():
-	"""
-	Get user's currently open POS shift.
-
-	Finds the most recent open shift for the current user and fetches
-	the associated POS Profile document for reuse in other functions.
-
-	Returns:
-		dict | None: Shift data with 'pos_profile_doc' attached, or None if no open shift
-			{
-				name: str,
-				pos_profile: str,
-				period_start_date: datetime,
-				status: str,
-				pos_profile_doc: Document
-			}
-	"""
-	shift = frappe.db.get_value(
+	open_shifts = frappe.db.get_all(
 		"POS Opening Shift",
-		{
-			"user": frappe.session.user,
+		filters={
+			"user": user,
 			"pos_closing_shift": ["is", "not set"],
 			"docstatus": 1,
 			"status": "Open",
 		},
-		["name", "pos_profile", "period_start_date", "status"],
-		as_dict=True,
+		fields=["name", "pos_profile", "period_start_date"],
 		order_by="period_start_date desc",
 	)
 
-	if not shift:
+	if not open_shifts:
 		return None
 
-	# Fetch POS Profile once, reuse throughout bootstrap
-	shift["pos_profile_doc"] = frappe.get_doc("POS Profile", shift["pos_profile"])
-	return shift
+	# Get the latest open shift
+	shift_data = open_shifts[0]
+	data = {}
+	data["pos_opening_shift"] = frappe.get_doc("POS Opening Shift", shift_data["name"])
+	data["pos_profile"] = frappe.get_doc("POS Profile", shift_data["pos_profile"])
+	data["company"] = frappe.get_doc("Company", data["pos_profile"].company)
+
+	return data
 
 
-def _get_pos_settings(pos_profile_doc):
+def get_pos_profile_data(pos_profile):
+	"""Get POS Profile data as dict"""
+	if not pos_profile:
+		return None
+
+	profile_doc = frappe.get_doc("POS Profile", pos_profile)
+
+	return {
+		"name": profile_doc.name,
+		"company": profile_doc.company,
+		"currency": profile_doc.currency,
+		"warehouse": profile_doc.warehouse,
+		"selling_price_list": profile_doc.selling_price_list,
+		"customer": profile_doc.customer,
+		"write_off_account": profile_doc.write_off_account,
+		"write_off_cost_center": profile_doc.write_off_cost_center,
+		"print_format": profile_doc.get("print_format"),
+		"auto_print": profile_doc.get("print_receipt_on_order_complete", 0),
+		"country": profile_doc.get("country"),
+	}
+
+
+def mrp_setting_fields():
+	"""The multiple-MRP columns, but only once this app's migration has added them.
+
+	Asking for a column the site does not have yet would fail the whole settings
+	read and drop the profile back to defaults, turning off settings that do exist.
 	"""
-	Get POS Settings for the given POS Profile.
+	return [
+		field
+		for field in ("allow_multiple_mrp", "mrp_price_list")
+		if frappe.db.has_column("POS Settings", field)
+	]
 
-	Some settings are derived from POS Profile (single source of truth):
-	- allow_write_off_change: Based on write_off_account and write_off_limit
-	- disable_rounded_total: Directly from POS Profile
 
-	Args:
-		pos_profile_doc: POS Profile document object
+def report_setting_fields():
+	"""The enable_reports_in_posnext column, checked dynamically to be migration-safe."""
+	return [
+		field
+		for field in ("enable_reports_in_posnext",)
+		if frappe.db.has_column("POS Settings", field)
+	]
 
-	Returns:
-		dict: POS Settings with derived values
-	"""
+
+def get_pos_settings(pos_profile):
+	"""Get POS Settings for a given POS Profile"""
+	if not pos_profile:
+		return get_default_pos_settings()
+
 	try:
-		row = frappe.db.get_value(
+		pos_settings = frappe.db.get_value(
 			"POS Settings",
-			{"pos_profile": pos_profile_doc.name, "enabled": 1},
-			POS_SETTINGS_FIELDS,
-			as_dict=True,
+			{"pos_profile": pos_profile, "enabled": 1},
+			[
+				*mrp_setting_fields(),
+				*report_setting_fields(),
+				"name",
+				"enabled",
+				"tax_inclusive",
+				"allow_user_to_edit_additional_discount",
+				"allow_user_to_edit_item_discount",
+				"use_percentage_discount",
+				"max_discount_allowed",
+				"disable_rounded_total",
+				"allow_credit_sale",
+				"allow_return",
+				"allow_write_off_change",
+				"allow_partial_payment",
+				"decimal_precision",
+				"allow_negative_stock",
+				"enable_sales_persons",
+				"silent_print",
+				"auto_apply_offers",
+				"require_cart_item_review",
+				"allow_server_side_draft_invoice",
+				"track_order_loss",
+				"order_loss_max_demand_qty",
+				"allow_multiple_batches_per_item"
+			],
+			as_dict=True
 		)
-		settings = merge_pos_settings(row)
 
-		# Derive from POS Profile (single source of truth)
-		settings["allow_write_off_change"] = (
-			1 if (pos_profile_doc.write_off_account and (pos_profile_doc.write_off_limit or 0) > 0) else 0
-		)
-		settings["disable_rounded_total"] = pos_profile_doc.disable_rounded_total or 0
+		if not pos_settings:
+			return get_default_pos_settings()
 
-		from pos_next.integrations.registry import extend_bootstrap_settings
+		if "enable_reports_in_posnext" not in pos_settings:
+			pos_settings["enable_reports_in_posnext"] = 0
 
-		extend_bootstrap_settings(settings, pos_profile_doc.name)
-
-		return settings
+		return pos_settings
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "Get POS Settings Error")
-		return DEFAULT_POS_SETTINGS.copy()
+		return get_default_pos_settings()
 
 
-def _get_payment_methods(pos_profile_name):
-	"""
-	Get available payment methods for the POS Profile.
+def get_default_pos_settings():
+	"""Return default POS Settings"""
+	return {
+		# No enabled POS Settings row for this profile: settings-gated validations stay off.
+		"enabled": 0,
+		"tax_inclusive": 0,
+		"allow_user_to_edit_additional_discount": 0,
+		"allow_user_to_edit_item_discount": 1,
+		"use_percentage_discount": 0,
+		"max_discount_allowed": 0,
+		"disable_rounded_total": 1,
+		"allow_credit_sale": 0,
+		"allow_return": 0,
+		"allow_write_off_change": 0,
+		"allow_partial_payment": 0,
+		"decimal_precision": "2",
+		"allow_negative_stock": 0,
+		"enable_sales_persons": "Disabled",
+		"silent_print": 0,
+		"auto_apply_offers": 0,
+		"require_cart_item_review": 0,
+		"allow_server_side_draft_invoice": 0,
+		"allow_multiple_mrp": 0,
+		"mrp_price_list": None,
+		"track_order_loss": 0,
+		"order_loss_max_demand_qty": 0,
+		"allow_multiple_batches_per_item": 0,
+		"enable_reports_in_posnext": 0,
+	}
 
-	Uses a single JOIN query to fetch payment methods with their types
-	from Mode of Payment, avoiding N+1 query problem.
 
-	Args:
-		pos_profile_name: Name of the POS Profile
+def get_payment_methods(pos_profile):
+	"""Get available payment methods from POS Profile"""
+	if not pos_profile:
+		return []
 
-	Returns:
-		list[dict]: Payment methods with fields:
-			- mode_of_payment: str
-			- default: int (0 or 1)
-			- allow_in_returns: int (0 or 1)
-			- type: str ("Cash", "Bank", etc.)
-	"""
 	try:
-		POSPaymentMethod = DocType("POS Payment Method")
-		ModeOfPayment = DocType("Mode of Payment")
-
-		return (
-			frappe.qb.from_(POSPaymentMethod)
-			.left_join(ModeOfPayment)
-			.on(POSPaymentMethod.mode_of_payment == ModeOfPayment.name)
-			.select(
-				POSPaymentMethod.mode_of_payment,
-				POSPaymentMethod.default,
-				POSPaymentMethod.allow_in_returns,
-				Coalesce(ModeOfPayment.type, "Cash").as_("type"),
-			)
-			.where(POSPaymentMethod.parent == pos_profile_name)
-			.orderby(POSPaymentMethod.idx)
-			.run(as_dict=True)
+		payment_methods = frappe.get_list(
+			"POS Payment Method",
+			filters={"parent": pos_profile},
+			fields=["mode_of_payment", "default", "allow_in_returns"],
+			order_by="idx",
+			ignore_permissions=True
 		)
+
+		# Get payment type for each method
+		for method in payment_methods:
+			payment_type = frappe.db.get_value(
+				"Mode of Payment",
+				method["mode_of_payment"],
+				"type"
+			)
+			method["type"] = payment_type or "Cash"
+
+		return payment_methods
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "Get Payment Methods Error")
 		return []

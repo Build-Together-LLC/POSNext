@@ -44,7 +44,3 @@ describe("printDraftReceipt", () => {
 		expect(popup.print).toHaveBeenCalledOnce()
 	})
 })
-
-vi.mock("@/utils/qzTray", () => ({ printHTML: vi.fn() }))
-
-vi.hoisted(() => { globalThis.__ = (text) => text; })

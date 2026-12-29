@@ -43,14 +43,13 @@
 								? 'border-red-200 bg-red-50/20 cursor-not-allowed opacity-90'
 								: 'border-gray-200 hover:border-blue-400 cursor-pointer'
 						]"
-						:aria-disabled="isOpenDraft(draft)" @click="handleSelectDraft(draft)"
+						@click="handleSelectDraft(draft)"
 					>
 						<div class="flex items-start justify-between gap-2 mb-2">
 							<div class="flex-1 min-w-0">
 								<div class="flex items-center gap-2 flex-wrap">
 									<h4 class="text-sm font-semibold text-gray-900 truncate">
 										{{ draft.draft_id }}
-								<span v-if="isOpenDraft(draft)" class="text-xs text-blue-700">{{ __("Open in the cart now") }}</span>
 									</h4>
 									<span
 										v-if="draft.is_locked && !draft.is_locked_by_me"
@@ -212,7 +211,6 @@
 </template>
 
 <script setup>
-import { usePOSCartStore } from "@/stores/posCart"
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
 import { markDraftPrinted, openDraftPrintWindow, printDraftReceipt } from "@/utils/printInvoice"
 import { useToast } from "@/composables/useToast"
@@ -252,9 +250,7 @@ const emit = defineEmits(["update:modelValue", "load-draft", "drafts-updated"])
 const show = ref(props.modelValue)
 // The store's list, so cached and server-side holds both show here and the list
 // re-renders whenever either backend changes.
-const drafts = computed(() => draftsStore.drafts || [])
-const cartStore = usePOSCartStore()
-const isOpenDraft = (draft) => draft.draft_id === cartStore.currentDraftId
+const drafts = computed(() => draftsStore.drafts)
 const draftListFilter = ref("")
 const showDeleteDialog = ref(false)
 const showClearAllDialog = ref(false)
@@ -366,7 +362,6 @@ async function handlePrintDraft(draft) {
 }
 
 function handleSelectDraft(draft) {
-	if (isOpenDraft(draft)) return
 	if (draft.is_locked && !draft.is_locked_by_me) {
 		const holderName = draft.locked_by || __("another user")
 		showLocked(

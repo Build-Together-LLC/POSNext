@@ -1,8 +1,23 @@
 <template>
 	<!-- Icon-Only Sidebar - Hidden on Mobile, Visible on Desktop -->
-	<div
-		class="hidden lg:flex w-16 flex-shrink-0 bg-white border-e border-gray-200 flex-col items-center py-4 flex flex-col gap-2"
-	>
+	<div class="hidden lg:flex w-16 flex-shrink-0 bg-white border-e border-gray-200 flex-col items-center py-4 flex flex-col gap-2">
+		<!-- Dashboard -->
+		<button
+			@click="handleMenuClick('dashboard')"
+			:class="[
+				'w-12 h-12 rounded-lg flex items-center justify-center transition-all relative group',
+				activeMenu === 'dashboard'
+					? 'bg-blue-100 text-blue-600'
+					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+			]"
+			:title="__('Dashboard')"
+		>
+			<FeatherIcon name="layout" class="w-5 h-5" />
+			<div class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+				{{ __('Dashboard') }}
+			</div>
+		</button>
+
 		<!-- Promotions -->
 		<button
 			@click="handleMenuClick('promotions')"
@@ -10,54 +25,47 @@
 				'w-12 h-12 rounded-lg flex items-center justify-center transition-all relative group',
 				activeMenu === 'promotions'
 					? 'bg-green-100 text-green-600'
-					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900',
+					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
 			]"
 			:title="__('Promotions')"
 		>
 			<FeatherIcon name="tag" class="w-5 h-5" />
-			<div
-				class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50"
-			>
-				{{ __("Promotions") }}
+			<div class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+				{{ __('Promotions') }}
 			</div>
 		</button>
 
-		<!-- Stock Lookup -->
+		<!-- Products -->
 		<button
 			@click="handleMenuClick('products')"
 			:class="[
 				'w-12 h-12 rounded-lg flex items-center justify-center transition-all relative group',
 				activeMenu === 'products'
 					? 'bg-purple-100 text-purple-600'
-					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900',
+					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
 			]"
-			:title="__('Stock Lookup')"
+			:title="__('Products')"
 		>
-			<FeatherIcon name="search" class="w-5 h-5" />
-			<div
-				class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50"
-			>
-				{{ __("Stock Lookup") }}
+			<FeatherIcon name="package" class="w-5 h-5" />
+			<div class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+				{{ __('Products') }}
 			</div>
 		</button>
 
-		<!-- Product Management -->
+		<!-- Reports -->
 		<button
-			v-if="canAccessProductManagement"
-			@click="handleMenuClick('product-management')"
+			@click="handleMenuClick('reports')"
 			:class="[
 				'w-12 h-12 rounded-lg flex items-center justify-center transition-all relative group',
-				activeMenu === 'product-management'
-					? 'bg-pink-100 text-pink-600'
-					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900',
+				activeMenu === 'reports'
+					? 'bg-orange-100 text-orange-600'
+					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
 			]"
-			:title="__('Product Management')"
+			:title="__('Reports')"
 		>
-			<FeatherIcon name="box" class="w-5 h-5" />
-			<div
-				class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50"
-			>
-				{{ __("Product Management") }}
+			<FeatherIcon name="bar-chart-2" class="w-5 h-5" />
+			<div class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+				{{ __('Reports') }}
 			</div>
 		</button>
 
@@ -68,20 +76,15 @@
 				'w-12 h-12 rounded-lg flex items-center justify-center transition-all relative group',
 				activeMenu === 'invoices'
 					? 'bg-indigo-100 text-indigo-600'
-					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900',
+					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
 			]"
 			:title="__('Invoice Management')"
 		>
 			<FeatherIcon name="file-text" class="w-5 h-5" />
-			<div
-				class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50"
-			>
-				{{ __("Invoice Management") }}
+			<div class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+				{{ __('Invoice Management') }}
 			</div>
 		</button>
-
-		<!-- Spacer to push settings to bottom -->
-		<div class="flex-1"></div>
 
 		<!-- Divider -->
 		<div class="w-8 border-t border-gray-200 my-2"></div>
@@ -93,37 +96,28 @@
 				'w-12 h-12 rounded-lg flex items-center justify-center transition-all relative group',
 				activeMenu === 'settings'
 					? 'bg-gray-100 text-gray-900'
-					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900',
+					: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
 			]"
 			:title="__('Settings')"
 		>
 			<FeatherIcon name="settings" class="w-5 h-5" />
-			<div
-				class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50"
-			>
-				{{ __("Settings") }}
+			<div class="absolute start-full ms-2 px-2 py-1 bg-gray-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+				{{ __('Settings') }}
 			</div>
 		</button>
 	</div>
 </template>
 
 <script setup>
-import { FeatherIcon } from "frappe-ui";
-import { ref } from "vue";
+import { FeatherIcon } from "frappe-ui"
+import { ref } from "vue"
 
-const emit = defineEmits(["menu-clicked"]);
+const emit = defineEmits(["menu-clicked"])
 
-defineProps({
-	canAccessProductManagement: {
-		type: Boolean,
-		default: false,
-	},
-});
-
-const activeMenu = ref("");
+const activeMenu = ref("")
 
 function handleMenuClick(menuItem) {
-	activeMenu.value = menuItem;
-	emit("menu-clicked", menuItem);
+	activeMenu.value = menuItem
+	emit("menu-clicked", menuItem)
 }
 </script>

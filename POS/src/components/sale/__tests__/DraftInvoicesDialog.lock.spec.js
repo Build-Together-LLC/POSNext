@@ -40,8 +40,7 @@ vi.mock("@/utils/offline/workerClient", () => ({
 	offlineWorker: { getCustomers: vi.fn() },
 }))
 
-vi.mock("@/utils/currency", async (importOriginal) => ({
-	...(await importOriginal()),
+vi.mock("@/utils/currency", () => ({
 	formatCurrency: (v) => `$${Number(v).toFixed(2)}`,
 }))
 

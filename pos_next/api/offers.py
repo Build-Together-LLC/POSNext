@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 # Copyright (c) 2025, POS Next and contributors
 # For license information, please see license.txt
 
@@ -8,28 +9,25 @@ This module provides a clean API for retrieving promotional offers from both
 Promotional Schemes and standalone Pricing Rules.
 """
 
-from dataclasses import asdict, dataclass
-from typing import List, Optional
-
+from typing import Dict, List, Optional
+from dataclasses import dataclass, asdict
 import frappe
 from frappe import _
 from frappe.utils import flt, getdate, nowdate
+
 
 # ============================================================================
 # Constants
 # ============================================================================
 
-
 class DiscountType:
 	"""Discount type constants"""
-
 	PRICE = "Price"
 	PRODUCT = "Product"
 
 
 class ApplyOn:
 	"""Apply on constants"""
-
 	ITEM_CODE = "Item Code"
 	ITEM_GROUP = "Item Group"
 	BRAND = "Brand"
@@ -38,7 +36,6 @@ class ApplyOn:
 
 class OfferSource:
 	"""Offer source constants"""
-
 	PROMOTIONAL_SCHEME = "Promotional Scheme"
 	PRICING_RULE = "Pricing Rule"
 
@@ -47,20 +44,17 @@ class OfferSource:
 # Data Classes
 # ============================================================================
 
-
 @dataclass
 class OfferEligibility:
 	"""Eligibility criteria for an offer"""
-
-	items: list[str]
-	item_groups: list[str]
-	brands: list[str]
+	items: List[str]
+	item_groups: List[str]
+	brands: List[str]
 
 
 @dataclass
 class Offer:
 	"""Structured offer data"""
-
 	name: str
 	title: str
 	description: str
@@ -72,29 +66,25 @@ class Offer:
 	max_qty: float
 	min_amt: float
 	max_amt: float
-	discount_type: str | None
+	discount_type: Optional[str]
 	rate: float
 	discount_amount: float
 	discount_percentage: float
-	valid_from: str | None
-	valid_upto: str | None
+	valid_from: Optional[str]
+	valid_upto: Optional[str]
 	source: str
-	promotional_scheme: str | None
-	promotional_scheme_id: str | None
-	eligible_items: list[str]
-	eligible_item_groups: list[str]
-	eligible_brands: list[str]
-	# Free item fields for product discounts
-	free_item: str | None = None
-	free_qty: float = 0
-	free_item_uom: str | None = None
-	same_item: int = 0  # 1 if free item should be same as purchased item
-	is_recursive: int = 0  # 1 if offer applies recursively (e.g., buy 2 get 1 free for every 2)
-	recurse_for: float = 0  # Give free item for every N quantity (used when is_recursive=1)
-	apply_recursion_over: float = 0  # Qty for which recursion isn't applicable
-	one_time_per_customer: int = 0  # 1 if each customer may redeem this offer only once
+	promotional_scheme: Optional[str]
+	promotional_scheme_id: Optional[str]
+	eligible_items: List[str]
+	eligible_item_groups: List[str]
+	eligible_brands: List[str]
+	# Customer targeting (Pricing Rule "Applicable For")
+	applicable_for: Optional[str] = None
+	customer: Optional[str] = None
+	customer_group: Optional[str] = None
+	territory: Optional[str] = None
 
-	def to_dict(self) -> dict:
+	def to_dict(self) -> Dict:
 		"""Convert to dictionary for API response"""
 		return asdict(self)
 
@@ -103,12 +93,11 @@ class Offer:
 # Database Query Helpers
 # ============================================================================
 
-
 class EligibilityFetcher:
 	"""Fetches eligibility criteria for pricing rules/schemes in bulk"""
 
 	@staticmethod
-	def fetch_all(parent_names: list[str]) -> dict[str, OfferEligibility]:
+	def fetch_all(parent_names: List[str]) -> Dict[str, OfferEligibility]:
 		"""
 		Fetch all eligibility criteria for given parent names
 
@@ -131,78 +120,33 @@ class EligibilityFetcher:
 			eligibility[parent] = OfferEligibility(
 				items=items_map.get(parent, []),
 				item_groups=item_groups_map.get(parent, []),
-				brands=brands_map.get(parent, []),
+				brands=brands_map.get(parent, [])
 			)
 
 		return eligibility
 
 	@staticmethod
-	def _fetch_items(parent_names: list[str]) -> dict[str, list[str]]:
-		"""
-		Fetch item codes for given parents, expanding template items to include variants.
-
-		When a pricing rule is created for a template item (has_variants=1), this method
-		automatically includes all its variant items in the eligible items list.
-		This ensures offers work correctly when variants are added to cart.
-		"""
-		results = frappe.db.sql(
-			"""
+	def _fetch_items(parent_names: List[str]) -> Dict[str, List[str]]:
+		"""Fetch item codes for given parents"""
+		results = frappe.db.sql("""
 			SELECT parent, item_code
 			FROM `tabPricing Rule Item Code`
 			WHERE parent IN %s
-		""",
-			[parent_names],
-			as_dict=1,
-		)
+		""", [parent_names], as_dict=1)
 
-		if not results:
-			return {}
-
-		# Collect all unique item codes
-		all_item_codes = list({row["item_code"] for row in results})
-
-		# Find which items are templates (have variants)
-		template_items = frappe.get_all(
-			"Item", filters={"name": ["in", all_item_codes], "has_variants": 1}, pluck="name"
-		)
-
-		# Fetch variants for all template items in one query
-		variants_map = {}
-		if template_items:
-			variants = frappe.get_all(
-				"Item",
-				filters={"variant_of": ["in", template_items], "disabled": 0},
-				fields=["name", "variant_of"],
-			)
-			for variant in variants:
-				variants_map.setdefault(variant["variant_of"], []).append(variant["name"])
-
-		# Build items map, expanding templates to include their variants
 		items_map = {}
 		for row in results:
-			parent = row["parent"]
-			item_code = row["item_code"]
-
-			items_map.setdefault(parent, []).append(item_code)
-
-			# If this item is a template, also add all its variants
-			if item_code in variants_map:
-				items_map[parent].extend(variants_map[item_code])
-
+			items_map.setdefault(row["parent"], []).append(row["item_code"])
 		return items_map
 
 	@staticmethod
-	def _fetch_item_groups(parent_names: list[str]) -> dict[str, list[str]]:
+	def _fetch_item_groups(parent_names: List[str]) -> Dict[str, List[str]]:
 		"""Fetch item groups for given parents"""
-		results = frappe.db.sql(
-			"""
+		results = frappe.db.sql("""
 			SELECT parent, item_group
 			FROM `tabPricing Rule Item Group`
 			WHERE parent IN %s
-		""",
-			[parent_names],
-			as_dict=1,
-		)
+		""", [parent_names], as_dict=1)
 
 		groups_map = {}
 		for row in results:
@@ -210,17 +154,13 @@ class EligibilityFetcher:
 		return groups_map
 
 	@staticmethod
-	def _fetch_brands(parent_names: list[str]) -> dict[str, list[str]]:
+	def _fetch_brands(parent_names: List[str]) -> Dict[str, List[str]]:
 		"""Fetch brands for given parents"""
-		results = frappe.db.sql(
-			"""
+		results = frappe.db.sql("""
 			SELECT parent, brand
 			FROM `tabPricing Rule Brand`
 			WHERE parent IN %s
-		""",
-			[parent_names],
-			as_dict=1,
-		)
+		""", [parent_names], as_dict=1)
 
 		brands_map = {}
 		for row in results:
@@ -232,13 +172,12 @@ class SlabFetcher:
 	"""Fetches discount slabs for promotional schemes"""
 
 	@staticmethod
-	def fetch_price_slabs(scheme_names: list[str]) -> dict[str, dict]:
+	def fetch_price_slabs(scheme_names: List[str]) -> Dict[str, Dict]:
 		"""Fetch first price discount slab for each scheme"""
 		if not scheme_names:
 			return {}
 
-		results = frappe.db.sql(
-			"""
+		results = frappe.db.sql("""
 			SELECT
 				parent, min_qty, max_qty, min_amount, max_amount,
 				rate_or_discount, rate, discount_amount, discount_percentage,
@@ -246,10 +185,7 @@ class SlabFetcher:
 			FROM `tabPromotional Scheme Price Discount`
 			WHERE parent IN %s AND disable = 0
 			ORDER BY parent, min_amount ASC, min_qty ASC
-		""",
-			[scheme_names],
-			as_dict=1,
-		)
+		""", [scheme_names], as_dict=1)
 
 		# Take first slab for each parent
 		slabs_map = {}
@@ -260,25 +196,19 @@ class SlabFetcher:
 		return slabs_map
 
 	@staticmethod
-	def fetch_product_slabs(scheme_names: list[str]) -> dict[str, dict]:
+	def fetch_product_slabs(scheme_names: List[str]) -> Dict[str, Dict]:
 		"""Fetch first product discount slab for each scheme"""
 		if not scheme_names:
 			return {}
 
-		results = frappe.db.sql(
-			"""
+		results = frappe.db.sql("""
 			SELECT
 				parent, min_qty, max_qty, min_amount, max_amount,
-				apply_multiple_pricing_rules,
-				free_item, free_qty, free_item_uom, same_item, is_recursive,
-				recurse_for, apply_recursion_over
+				apply_multiple_pricing_rules
 			FROM `tabPromotional Scheme Product Discount`
 			WHERE parent IN %s AND disable = 0
 			ORDER BY parent, min_amount ASC, min_qty ASC
-		""",
-			[scheme_names],
-			as_dict=1,
-		)
+		""", [scheme_names], as_dict=1)
 
 		# Take first slab for each parent
 		slabs_map = {}
@@ -373,12 +303,15 @@ def _offer_matches_customer(
 # Offer Builders
 # ============================================================================
 
-
 class OfferBuilder:
 	"""Builds Offer objects from pricing rules and schemes"""
 
 	@staticmethod
-	def build_from_scheme_rule(rule: dict, slab: dict, eligibility: OfferEligibility) -> Offer:
+	def build_from_scheme_rule(
+		rule: Dict,
+		slab: Dict,
+		eligibility: OfferEligibility
+	) -> Offer:
 		"""Build offer from promotional scheme pricing rule"""
 
 		# Determine if auto-apply
@@ -405,7 +338,7 @@ class OfferBuilder:
 		return Offer(
 			name=rule["name"],
 			title=rule.get("title") or rule.get("promotional_scheme") or rule["name"],
-			description=rule.get("title") or rule.get("promotional_scheme") or "",
+			description=rule.get("title") or rule.get("promotional_scheme"),
 			apply_on=rule["apply_on"],
 			offer="Item Price" if is_price_discount else "Give Product",
 			auto=is_auto,
@@ -426,19 +359,17 @@ class OfferBuilder:
 			eligible_items=eligible_items,
 			eligible_item_groups=eligible_item_groups,
 			eligible_brands=eligible_brands,
-			# Free item fields for product discounts
-			free_item=slab.get("free_item") if not is_price_discount else None,
-			free_qty=flt(slab.get("free_qty", 0)) if not is_price_discount else 0,
-			free_item_uom=slab.get("free_item_uom") if not is_price_discount else None,
-			same_item=1 if slab.get("same_item") and not is_price_discount else 0,
-			is_recursive=1 if slab.get("is_recursive") and not is_price_discount else 0,
-			recurse_for=flt(slab.get("recurse_for", 0)) if not is_price_discount else 0,
-			apply_recursion_over=flt(slab.get("apply_recursion_over", 0)) if not is_price_discount else 0,
-			one_time_per_customer=1 if rule.get("one_time_per_customer") else 0,
+			applicable_for=rule.get("applicable_for"),
+			customer=rule.get("customer"),
+			customer_group=rule.get("customer_group"),
+			territory=rule.get("territory")
 		)
 
 	@staticmethod
-	def build_from_standalone_rule(rule: dict, eligibility: OfferEligibility) -> Offer:
+	def build_from_standalone_rule(
+		rule: Dict,
+		eligibility: OfferEligibility
+	) -> Offer:
 		"""Build offer from standalone pricing rule"""
 
 		# Standalone rules auto-apply unless coupon-based
@@ -480,7 +411,10 @@ class OfferBuilder:
 			eligible_items=eligible_items,
 			eligible_item_groups=eligible_item_groups,
 			eligible_brands=eligible_brands,
-			one_time_per_customer=1 if rule.get("one_time_per_customer") else 0,
+			applicable_for=rule.get("applicable_for"),
+			customer=rule.get("customer"),
+			customer_group=rule.get("customer_group"),
+			territory=rule.get("territory")
 		)
 
 
@@ -488,9 +422,8 @@ class OfferBuilder:
 # Main API Functions
 # ============================================================================
 
-
 @frappe.whitelist()
-def get_offers(pos_profile: str, customer: str | None = None) -> list[dict]:
+def get_offers(pos_profile: str, customer: str = None) -> List[Dict]:
 	"""
 	Fetch offers applicable to the given customer for the POS profile.
 
@@ -512,11 +445,6 @@ def get_offers(pos_profile: str, customer: str | None = None) -> list[dict]:
 			return []
 
 		profile = frappe.get_doc("POS Profile", pos_profile)
-
-		# Respect POS Profile's ignore_pricing_rule setting
-		if profile.ignore_pricing_rule:
-			return []
-
 		date = nowdate()
 
 		# Resolve the customer's group/territory lineage once, so a rule set on a
@@ -555,38 +483,20 @@ def get_offers(pos_profile: str, customer: str | None = None) -> list[dict]:
 		return [offer.to_dict() for offer in offers]
 
 	except Exception as e:
-		frappe.log_error(f"Error fetching offers: {e!s}", "Offers API")
+		frappe.log_error(f"Error fetching offers: {str(e)}", "Offers API")
 		return []
 
 
-@frappe.whitelist()
-def get_customer_one_time_redemptions(customer: str) -> list[str]:
-	"""Return the Pricing Rule names a customer has already redeemed once.
-
-	Used by the POS frontend to enforce one-time-per-customer offers OFFLINE:
-	the cart caches this list when a customer is selected (while online) so the
-	offline offer engine can mirror the server-side gate in ``apply_offers``.
-	"""
-	if not customer or not frappe.db.table_exists("One Time Customer Offer Usage"):
-		return []
-
-	return frappe.get_all(
-		"One Time Customer Offer Usage",
-		filters={"customer": customer},
-		pluck="pricing_rule",
-	)
-
-
-def _get_promotional_scheme_offers(company: str, date: str) -> list[Offer]:
+def _get_promotional_scheme_offers(company: str, date: str) -> List[Offer]:
 	"""Fetch offers from promotional schemes"""
 
 	# Fetch pricing rules linked to promotional schemes
-	pricing_rules = frappe.db.sql(
-		"""
+	pricing_rules = frappe.db.sql("""
 		SELECT
 			name, title, apply_on, selling, promotional_scheme,
-			promotional_scheme_id, coupon_code_based, one_time_per_customer,
-			price_or_product_discount, priority, valid_from, valid_upto
+			promotional_scheme_id, coupon_code_based,
+			price_or_product_discount, priority, valid_from, valid_upto,
+			applicable_for, customer, customer_group, territory
 		FROM `tabPricing Rule`
 		WHERE
 			disable = 0
@@ -596,10 +506,7 @@ def _get_promotional_scheme_offers(company: str, date: str) -> list[Offer]:
 			AND (valid_from IS NULL OR valid_from <= %(date)s)
 			AND (valid_upto IS NULL OR valid_upto >= %(date)s)
 		ORDER BY priority DESC, name
-	""",
-		{"company": company, "date": date},
-		as_dict=1,
-	)
+	""", {"company": company, "date": date}, as_dict=1)
 
 	if not pricing_rules:
 		return []
@@ -633,15 +540,14 @@ def _get_promotional_scheme_offers(company: str, date: str) -> list[Offer]:
 	return offers
 
 
-def _get_standalone_pricing_rule_offers(company: str, date: str) -> list[Offer]:
+def _get_standalone_pricing_rule_offers(company: str, date: str) -> List[Offer]:
 	"""Fetch offers from standalone pricing rules"""
 
 	# Fetch standalone pricing rules (not linked to schemes)
-	pricing_rules = frappe.db.sql(
-		"""
+	pricing_rules = frappe.db.sql("""
 		SELECT
 			name, title, apply_on, selling,
-			coupon_code_based, one_time_per_customer, price_or_product_discount,
+			coupon_code_based, price_or_product_discount,
 			rate_or_discount, rate, discount_amount, discount_percentage,
 			min_qty, max_qty, min_amt, max_amt,
 			priority, valid_from, valid_upto,
@@ -656,10 +562,7 @@ def _get_standalone_pricing_rule_offers(company: str, date: str) -> list[Offer]:
 			AND (valid_upto IS NULL OR valid_upto >= %(date)s)
 			AND price_or_product_discount = %(discount_type)s
 		ORDER BY priority DESC, name
-	""",
-		{"company": company, "date": date, "discount_type": DiscountType.PRICE},
-		as_dict=1,
-	)
+	""", {"company": company, "date": date, "discount_type": DiscountType.PRICE}, as_dict=1)
 
 	if not pricing_rules:
 		return []
@@ -684,9 +587,8 @@ def _get_standalone_pricing_rule_offers(company: str, date: str) -> list[Offer]:
 # Coupon Functions
 # ============================================================================
 
-
 @frappe.whitelist()
-def get_active_coupons(customer: str, company: str) -> list[dict]:
+def get_active_coupons(customer: str, company: str) -> List[Dict]:
 	"""Get active gift card coupons for a customer"""
 	if not frappe.db.table_exists("POS Coupon"):
 		return []
@@ -706,20 +608,20 @@ def get_active_coupons(customer: str, company: str) -> list[dict]:
 
 
 @frappe.whitelist()
-def validate_coupon(coupon_code: str, company: str, customer: str | None = None) -> dict:
+def validate_coupon(coupon_code: str, customer: str, company: str) -> Dict:
 	"""Validate a coupon code and return its details"""
 	if not frappe.db.table_exists("POS Coupon"):
 		return {"valid": False, "message": _("Coupons are not enabled")}
-
-	if not customer:
-		return {"valid": False, "message": _("Please choose a customer")}
 
 	date = getdate()
 
 	# Fetch coupon with case-insensitive code matching
 	# Note: coupon_code field is unique, so we can fetch directly
 	coupon = frappe.db.get_value(
-		"POS Coupon", {"coupon_code": coupon_code, "company": company}, ["*"], as_dict=1
+		"POS Coupon",
+		{"coupon_code": coupon_code, "company": company},
+		["*"],
+		as_dict=1
 	)
 
 	if not coupon:
@@ -748,4 +650,7 @@ def validate_coupon(coupon_code: str, company: str, customer: str | None = None)
 	if coupon.customer and coupon.customer != customer:
 		return {"valid": False, "message": _("This coupon is not valid for this customer")}
 
-	return {"valid": True, "coupon": coupon}
+	return {
+		"valid": True,
+		"coupon": coupon
+	}

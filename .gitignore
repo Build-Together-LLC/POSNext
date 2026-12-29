@@ -11,7 +11,6 @@ pos_next/public/pos/
 pos_next/www/
 yarn.lock
 package-lock.json
-CLAUDE.md
 
 # IDE and editor files
 .vscode/
@@ -65,6 +64,3 @@ dev-dist/
 !docs/screenshots/*.gif
 .playwright-mcp/*
 TODO.md
-.claude/settings.json
-*.jpeg
-missing.txt

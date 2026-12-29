@@ -133,7 +133,3 @@ describe("printInvoice - Is Doc Printed handling", () => {
 		expect(draft.draft_print_count).toBe(0)
 	})
 })
-
-vi.mock("@/utils/qzTray", () => ({ printHTML: vi.fn() }))
-
-vi.hoisted(() => { globalThis.__ = (text) => text; })

@@ -180,8 +180,3 @@ describe("InvoiceHistoryDialog - Is Doc Printed Status", () => {
 		expect(wrapper.text()).toContain("1")
 	})
 })
-
-vi.mock("@/data/user", () => ({ userData: {}, userResource: {} }))
-vi.mock("@/data/session", () => ({ session: {} }))
-
-vi.mock("@/utils/offline/offlineState", () => ({ offlineState: { isOffline: false, subscribe: () => () => {} } }))

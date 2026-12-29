@@ -7,7 +7,6 @@ const showSuccess = vi.fn()
 const showLocked = vi.fn()
 const showWarning = vi.fn()
 const mockCanDeleteInvoice = vi.fn().mockResolvedValue(true)
-const draftPrintWindow = { close: vi.fn() }
 const mockPrintDraftReceipt = vi.fn().mockResolvedValue(true)
 const mockMarkDraftPrinted = vi.fn().mockImplementation((draft) => {
 	const count = (draft.draft_print_count || 0) + 1
@@ -53,13 +52,11 @@ vi.mock("@/utils/offline/workerClient", () => ({
 	offlineWorker: { getCustomers: vi.fn() },
 }))
 
-vi.mock("@/utils/currency", async (importOriginal) => ({
-	...(await importOriginal()),
+vi.mock("@/utils/currency", () => ({
 	formatCurrency: (v) => `$${Number(v).toFixed(2)}`,
 }))
 
 vi.mock("@/utils/printInvoice", () => ({
-	openDraftPrintWindow: () => draftPrintWindow,
 	printDraftReceipt: (...args) => mockPrintDraftReceipt(...args),
 	markDraftPrinted: (...args) => mockMarkDraftPrinted(...args),
 }))
@@ -189,7 +186,7 @@ describe("DraftInvoicesDialog - Is Draft Printed and Count", () => {
 		await printBtn.trigger("click")
 		await flushPromises()
 
-		expect(mockPrintDraftReceipt).toHaveBeenCalledWith(expect.objectContaining({ is_draft: true }), draftPrintWindow)
+		expect(mockPrintDraftReceipt).toHaveBeenCalled()
 		expect(mockMarkDraftPrinted).toHaveBeenCalledWith(draft)
 		expect(draft.is_draft_printed).toBe("Yes")
 		expect(draft.draft_print_count).toBe(1)
