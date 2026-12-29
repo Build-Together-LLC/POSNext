@@ -5,8 +5,8 @@ const toastNotification = ref(null)
 const showToast = ref(false)
 
 export function useToast() {
-	function showToastNotification(title, message, type = "success", icon = null) {
-		toastNotification.value = { title, message, type, icon }
+	function showToastNotification(title, message, type = "success") {
+		toastNotification.value = { title, message, type }
 		showToast.value = true
 
 		// Auto-hide after 4 seconds
@@ -22,12 +22,8 @@ export function useToast() {
 		showToastNotification("Success", message, "success")
 	}
 
-	function showError(message, icon = null) {
-		showToastNotification("Error", message, "error", icon)
-	}
-
-	function showLocked(message, title = "Draft Locked") {
-		showToastNotification(title, message, "error", "lock")
+	function showError(message) {
+		showToastNotification("Error", message, "error")
 	}
 
 	function showWarning(message) {
@@ -46,7 +42,6 @@ export function useToast() {
 		showToast,
 		showSuccess,
 		showError,
-		showLocked,
 		showWarning,
 		hideToast,
 	}

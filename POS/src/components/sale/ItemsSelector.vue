@@ -390,7 +390,7 @@
 						</div>
 
 						<!-- Item Details -->
-						<div class="min-w-0 flex flex-wrap justify-between items-end gap-x-1 gap-y-0.5">
+						<div class="min-w-0 flex justify-between items-end gap-1">
 							<div class="min-w-0">
 								<h3 class="text-[10px] sm:text-xs font-semibold text-gray-900 break-words mb-0.5 leading-tight" :title="item.item_name">
 									{{ item.item_name }}
@@ -400,7 +400,7 @@
 									<span class="text-gray-400">/ {{ item.uom || item.stock_uom || __('Nos', null, 'UOM') }}</span>
 								</p>
 							</div>
-							<span class="text-[9px] sm:text-[10px] text-black font-medium break-all" :title="item.item_code">
+							<span class="text-[9px] sm:text-[10px] text-black font-medium truncate flex-shrink-0" :title="item.item_code">
 								{{ item.item_code }}
 							</span>
 						</div>
@@ -545,15 +545,7 @@
 								<span class="block truncate pe-2">{{ __('Sub Brand') }}</span>
 								<ColumnResizeHandle :column="subBrandColumn" />
 							</th>
-							<th
-								v-if="showRackColumn"
-								scope="col"
-								:style="rackColumn.style"
-								class="relative px-2 sm:px-3 py-2 sm:py-2.5 text-start text-[10px] sm:text-xs font-semibold text-gray-700 uppercase tracking-wider bg-gray-50 border-b-2 border-gray-200 sticky top-0 z-10"
-							>
-								<span class="block truncate pe-2">{{ __('Rack') }}</span>
-								<ColumnResizeHandle :column="rackColumn" />
-							</th>
+							<th v-if="showRackColumn" scope="col" class="px-2 sm:px-3 py-2 sm:py-2.5 text-start text-[10px] sm:text-xs font-semibold text-gray-700 uppercase tracking-wider bg-gray-50 border-b-2 border-gray-200 sticky top-0 z-10 w-[70px] sm:w-[90px]">{{ __('Rack') }}</th>
 							<th scope="col" class="px-2 sm:px-3 py-2 sm:py-2.5 text-start text-[10px] sm:text-xs font-semibold text-gray-700 uppercase tracking-wider bg-gray-50 border-b-2 border-gray-200 sticky top-0 z-10 w-[70px] sm:w-[100px]">{{ __('Rate') }}</th>
 							<th scope="col" class="px-2 sm:px-3 py-2 sm:py-2.5 text-start text-[10px] sm:text-xs font-semibold text-gray-700 uppercase tracking-wider bg-gray-50 border-b-2 border-gray-200 sticky top-0 z-10 w-[70px] sm:w-[100px]">{{ __('Qty') }}</th>
 						</tr>
@@ -573,48 +565,45 @@
 							]"
 						>
 							<td class="w-full max-w-0 px-2 sm:px-3 py-2">
-								<!-- Wraps onto subsequent lines when the column gets squeezed (e.g.
-								     after widening Sub Brand) so the full name stays visible. -->
-								<div class="text-xs sm:text-sm font-medium text-gray-900 break-words" :title="item.item_name">
+								<!-- Wraps onto a second line when the column gets squeezed (e.g.
+								     after widening Sub Brand) before falling back to an ellipsis. -->
+								<div class="text-xs sm:text-sm font-medium text-gray-900 line-clamp-2 break-words" :title="item.item_name">
 									{{ item.item_name }}
 								</div>
 								<!-- Sub brand rides under the name on phones, where its own
 								     column is hidden. -->
-								<div v-if="showSubBrandColumn && item.custom_sub_brand" class="sm:hidden text-[10px] text-gray-500 break-words">
+								<div v-if="showSubBrandColumn && item.custom_sub_brand" class="sm:hidden text-[10px] text-gray-500 truncate">
 									{{ item.custom_sub_brand }}
 								</div>
 							</td>
 							<td :style="codeColumn.style" class="hidden sm:table-cell px-2 sm:px-3 py-2">
-								<!-- Codes have no spaces, so break-all lets them wrap onto
-								     subsequent lines when the column is collapsed. -->
-								<div class="text-xs sm:text-sm font-bold text-gray-900 break-all" :title="item.item_code">{{ item.item_code }}</div>
+								<!-- Codes have no spaces, so break-all lets them wrap onto a
+								     second line when the column is collapsed. -->
+								<div class="text-xs sm:text-sm font-bold text-gray-900 line-clamp-2 break-all" :title="item.item_code">{{ item.item_code }}</div>
 							</td>
 							<td v-if="showSubBrandColumn" :style="subBrandColumn.style" class="hidden sm:table-cell px-2 sm:px-3 py-2">
 								<span
 									v-if="item.custom_sub_brand"
-									class="inline-block max-w-full whitespace-normal break-words align-middle px-2 py-0.5 rounded-md bg-gray-100 text-gray-700 text-[10px] sm:text-xs font-medium"
+									class="inline-block max-w-full truncate align-middle px-2 py-0.5 rounded-md bg-gray-100 text-gray-700 text-[10px] sm:text-xs font-medium"
 									:title="item.custom_sub_brand"
 								>
 									{{ item.custom_sub_brand }}
 								</span>
 								<span v-else class="text-xs sm:text-sm text-gray-400">—</span>
 							</td>
-							<td v-if="showRackColumn" :style="rackColumn.style" class="px-2 sm:px-3 py-2">
-								<div v-if="item.custom_rack_identifier" class="flex flex-wrap gap-1 items-start">
-									<span
-										v-for="(rack, rIndex) in getRackList(item.custom_rack_identifier)"
-										:key="rIndex"
-										:class="[
-											'inline-block px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-md shadow-xs max-w-full text-start',
-											'text-[10px] sm:text-xs font-bold leading-normal break-words',
-											getStockStatus((item.actual_qty ?? item.stock_qty ?? 0)).color,
-											getStockStatus((item.actual_qty ?? item.stock_qty ?? 0)).textColor
-										]"
-										:title="item.custom_rack_identifier"
-									>
-										{{ rack }}
-									</span>
-								</div>
+							<td v-if="showRackColumn" class="px-2 sm:px-3 py-2 whitespace-nowrap w-[70px] sm:w-[90px]">
+								<span
+									v-if="item.custom_rack_identifier"
+									:class="[
+										'inline-block px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-md shadow-sm max-w-full truncate',
+										'text-[10px] sm:text-sm font-bold',
+										getStockStatus((item.actual_qty ?? item.stock_qty ?? 0)).color,
+										getStockStatus((item.actual_qty ?? item.stock_qty ?? 0)).textColor
+									]"
+									:title="item.custom_rack_identifier"
+								>
+									{{ item.custom_rack_identifier }}
+								</span>
 								<span v-else class="text-xs sm:text-sm text-gray-400">—</span>
 							</td>
 							<td class="px-2 sm:px-3 py-2 whitespace-nowrap w-[70px] sm:w-[100px]">
@@ -778,7 +767,6 @@ import WarehouseAvailabilityDialog from "@/components/sale/WarehouseAvailability
 import { useItemSearchStore } from "@/stores/itemSearch"
 import { usePOSOrderLossStore } from "@/stores/orderLoss"
 import { usePOSSettingsStore } from "@/stores/posSettings"
-import { useStockStore } from "@/stores/stock"
 import { useStock } from "@/composables/useStock"
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
 import { useToast } from "@/composables/useToast"
@@ -809,15 +797,7 @@ const emit = defineEmits(["item-selected", "record-unlisted"])
 const { getStockStatus } = useStock()
 const settingsStore = usePOSSettingsStore()
 const orderLossStore = usePOSOrderLossStore()
-const stockStore = useStockStore()
 const { showError, showWarning } = useToast()
-
-function getItemAvailableStock(item) {
-	if (!item) return 0
-	const serverStock = stockStore.server.get(item.item_code)?.qty ?? item.actual_qty ?? item.stock_qty ?? 0
-	const reservedQty = stockStore.reserved.get(item.item_code) || 0
-	return serverStock - reservedQty
-}
 
 // Use Pinia store
 const itemStore = useItemSearchStore()
@@ -884,14 +864,6 @@ const totalPages = computed(() => {
 const showRackColumn = computed(() =>
 	paginatedItems.value.some((item) => item?.custom_rack_identifier !== undefined)
 )
-
-function getRackList(rackIdentifier) {
-	if (!rackIdentifier) return []
-	return String(rackIdentifier)
-		.split(/[\n,;]+/)
-		.map((s) => s.trim())
-		.filter(Boolean)
-}
 
 // Sites that don't use sub-brands would otherwise get a column of dashes.
 const showSubBrandColumn = computed(() =>
@@ -1024,14 +996,6 @@ const subBrandColumn = createResizableColumn({
 	storageKey: "pos_items_sub_brand_width",
 	defaultWidth: 130,
 	minWidth: 60,
-	maxWidth: 400,
-})
-
-const rackColumn = createResizableColumn({
-	label: __("Rack"),
-	storageKey: "pos_items_rack_width",
-	defaultWidth: 130,
-	minWidth: 80,
 	maxWidth: 400,
 })
 
@@ -1233,7 +1197,6 @@ onUnmounted(() => {
 	// Drop any listeners left behind by an in-progress column resize
 	codeColumn.stop()
 	subBrandColumn.stop()
-	rackColumn.stop()
 })
 
 // Handle keydown for barcode scanner detection
@@ -1408,19 +1371,19 @@ function handleItemClick(itemCode) {
 	// - Batch/serial items - they have their own validation in the dialog
 	// - Item templates (has_variants) - variants have their own stock, template shouldn't be checked
 	// Check stock for stock items AND Product Bundles (bundles now have calculated stock)
-	const qty = Math.floor(getItemAvailableStock(item))
+	const qty = Math.floor((item.actual_qty ?? item.stock_qty ?? 0))
 	if ((item.is_stock_item || item.is_bundle) && !item.has_variants && !item.has_serial_no && !item.has_batch_no) {
 		const shouldCheckStock = settingsStore.shouldEnforceStockValidation() || settingsStore.shouldRecordOrderLoss()
 		if (shouldCheckStock) {
 			if (qty <= 0) {
-				// Nothing on the shelf, so prompt the cashier to record loss of order
-				if (settingsStore.shouldRecordOrderLoss()) {
-					promptShortfall(item, 1, qty, "Item Tile")
-					return
+				// Nothing on the shelf, so this never becomes a cart line and
+				// never reaches an invoice - the loss is the whole ask.
+				captureShortfall(item, 1, qty, "Item Tile")
+				if (!settingsStore.shouldRecordOrderLoss()) {
+					showError(item.is_bundle 
+						? __('"{0}" cannot be added to cart. Bundle quantity reaches 0.', [item.item_name])
+						: __('"{0}" cannot be added to cart. Item quantity reaches 0.', [item.item_name]))
 				}
-				showError(item.is_bundle
-					? __('"{0}" cannot be added to cart. Bundle quantity reaches 0.', [item.item_name])
-					: __('"{0}" cannot be added to cart. Item quantity reaches 0.', [item.item_name]))
 				return
 			}
 		} else if (qty <= 0) {
@@ -1443,14 +1406,6 @@ function captureShortfall(item, requestedQty, availableQty, source) {
 	}
 }
 
-function promptShortfall(item, requestedQty, availableQty, source) {
-	try {
-		orderLossStore.promptShortfall({ item, requestedQty, availableQty, source })
-	} catch (error) {
-		console.warn("Loss of order: could not prompt shortfall", error)
-	}
-}
-
 async function handleBarcodeSearch(forceAutoAdd = false) {
 	const barcode = searchTerm.value.trim()
 
@@ -1468,19 +1423,17 @@ async function handleBarcodeSearch(forceAutoAdd = false) {
 		const item = await itemStore.searchByBarcode(barcode)
 
 		if (item) {
-			const qty = Math.floor(getItemAvailableStock(item))
+			const qty = Math.floor((item.actual_qty ?? item.stock_qty ?? 0))
 			if ((item.is_stock_item || item.is_bundle) && !item.has_variants && !item.has_serial_no && !item.has_batch_no) {
 				const shouldCheckStock = settingsStore.shouldEnforceStockValidation() || settingsStore.shouldRecordOrderLoss()
 				if (shouldCheckStock) {
 					if (qty <= 0) {
-						if (settingsStore.shouldRecordOrderLoss()) {
-							promptShortfall(item, 1, qty, "Barcode Scan")
-							itemStore.clearSearch()
-							return
+						captureShortfall(item, 1, qty, "Barcode Scan")
+						if (!settingsStore.shouldRecordOrderLoss()) {
+							showError(item.is_bundle 
+								? __('"{0}" cannot be added to cart. Bundle quantity reaches 0.', [item.item_name])
+								: __('"{0}" cannot be added to cart. Item quantity reaches 0.', [item.item_name]))
 						}
-						showError(item.is_bundle
-							? __('"{0}" cannot be added to cart. Bundle quantity reaches 0.', [item.item_name])
-							: __('"{0}" cannot be added to cart. Item quantity reaches 0.', [item.item_name]))
 						itemStore.clearSearch()
 						return
 					}
@@ -1504,19 +1457,17 @@ async function handleBarcodeSearch(forceAutoAdd = false) {
 	// Fallback: If only one item matches in filtered results, auto-select it
 	if (filteredItems.value.length === 1) {
 		const item = filteredItems.value[0]
-		const qty = Math.floor(getItemAvailableStock(item))
+		const qty = Math.floor((item.actual_qty ?? item.stock_qty ?? 0))
 		if ((item.is_stock_item || item.is_bundle) && !item.has_variants && !item.has_serial_no && !item.has_batch_no) {
 			const shouldCheckStock = settingsStore.shouldEnforceStockValidation() || settingsStore.shouldRecordOrderLoss()
 			if (shouldCheckStock) {
 				if (qty <= 0) {
-					if (settingsStore.shouldRecordOrderLoss()) {
-						promptShortfall(item, 1, qty, "Search Match")
-						itemStore.clearSearch()
-						return
+					captureShortfall(item, 1, qty, "Barcode Scan")
+					if (!settingsStore.shouldRecordOrderLoss()) {
+						showError(item.is_bundle 
+							? __('"{0}" cannot be added to cart. Bundle quantity reaches 0.', [item.item_name])
+							: __('"{0}" cannot be added to cart. Item quantity reaches 0.', [item.item_name]))
 					}
-					showError(item.is_bundle
-						? __('"{0}" cannot be added to cart. Bundle quantity reaches 0.', [item.item_name])
-						: __('"{0}" cannot be added to cart. Item quantity reaches 0.', [item.item_name]))
 					itemStore.clearSearch()
 					return
 				}

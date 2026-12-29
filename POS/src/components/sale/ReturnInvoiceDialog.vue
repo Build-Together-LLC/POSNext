@@ -170,19 +170,10 @@
 										</Button>
 									</div>
 								</div>
-								<div class="mb-3">
-									<input
-										v-model="returnItemFilter"
-										type="text"
-										:placeholder="__('Search items by name or code...')"
-										@keydown.esc.stop="returnItemFilter = ''"
-										class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-									/>
-								</div>
 								<div class="flex flex-col gap-2 max-h-96 overflow-y-auto pe-2">
 									<div
-										v-for="item in filteredReturnItems"
-										:key="item.row_key"
+										v-for="(item, index) in returnItems"
+										:key="index"
 										@click="toggleItemSelection(item)"
 										:class="[
 											'bg-white border rounded-xl p-4 transition-all duration-200 cursor-pointer',
@@ -360,9 +351,6 @@
 								<p v-if="returnItems.length === 0" class="text-center py-8 text-gray-500">
 									{{ __('No items available for return') }}
 								</p>
-								<p v-else-if="filteredReturnItems.length === 0" class="text-center py-8 text-gray-500">
-									{{ __('No items match "{0}"', [returnItemFilter]) }}
-								</p>
 							</div>
 
 							<!-- Payment Methods Selection -->
@@ -379,7 +367,7 @@
 								<div v-if="isPartiallyPaid && !isOriginalCreditSale" class="bg-blue-50 rounded-xl p-4 border border-blue-200 mb-4 text-start">
 									<h4 class="text-sm font-bold text-blue-900 mb-1">{{ __('Partially Paid Invoice') }}</h4>
 									<p class="text-xs text-blue-800 mb-2">
-										{{ __('This invoice was partially paid. The full return value is refunded up to the amount already received; any remainder adjusts the outstanding balance.') }}
+										{{ __('This invoice was partially paid. The refund will be split proportionally.') }}
 									</p>
 									<div class="flex flex-col gap-1 text-xs">
 										<div class="flex justify-between items-center">
@@ -631,7 +619,6 @@ import { getPaymentIcon } from "@/utils/payment"
 import { formatCurrency as formatCurrencyUtil } from "@/utils/currency"
 import { getInvoiceStatusColor } from "@/utils/invoice"
 import { Button, Dialog, Input, createResource } from "frappe-ui"
-import { computeReturnRefund } from "@/utils/returnRefund"
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import TranslatedHTML from "../common/TranslatedHTML.vue"
 
@@ -683,7 +670,6 @@ const enableRounding = ref(true)
 const round2 = (val) => Number(Number(val || 0).toFixed(2))
 const invoiceList = ref([])
 const invoiceListFilter = ref("")
-const returnItemFilter = ref("")
 const submitError = ref("")
 const isSubmitting = ref(false)
 const errorDialog = reactive({
@@ -701,7 +687,6 @@ const isOriginalCreditSale = ref(false)
 // Track if original invoice was partially paid
 const isPartiallyPaid = ref(false)
 const originalPaidAmount = ref(0)
-const refundableBalance = ref(0)
 const originalOutstandingAmount = ref(0)
 
 // Resource for loading invoices (only those with items available for return).
@@ -774,31 +759,30 @@ const fetchInvoiceResource = createResource({
 
 			originalInvoice.value = data
 			// Map server 'qty' to 'quantity' for internal consistency
-			returnItems.value = availableItems.map((item, index) => ({
+			returnItems.value = availableItems.map((item) => ({
 				...item,
-				row_key: item.name || `${item.item_code}-${index}`, // stable key: the list is filtered by search
 				quantity: item.qty, // Standardize to 'quantity' from server's 'qty'
 				selected: false,
 				return_qty: item.qty, // This will be the remaining qty after previous returns
 				original_qty: item.original_qty || item.qty, // Track original quantity
 				stock_quality: "Good", // Good | Bad — "Bad" routes the return to the POS Profile's bad-stock warehouse (taraknath validate hook)
 			}))
-			returnItemFilter.value = ""
 			returnItems.value.forEach(normalizeItemQty)
 
-			// Cash actually received against the invoice (POS payments plus later Payment Entries)
+			// Track payment amounts from original invoice
 			const totalPaidFromPayments = data.payments?.reduce((sum, p) => sum + Math.abs(p.amount || 0), 0) || 0
-			originalPaidAmount.value = data.total_received ?? (data.paid_amount || totalPaidFromPayments || 0)
-			refundableBalance.value = data.refundable_balance ?? originalPaidAmount.value
+			originalPaidAmount.value = data.paid_amount || totalPaidFromPayments || 0
 			originalOutstandingAmount.value = data.outstanding_amount || 0
 
-			// Credit sale (Pay on Account): nothing was received in cash and nothing was paid at POS
+			// Detect if original invoice was a credit sale (Pay on Account)
+			// Credit sale indicators:
+			// 1. No payments in the payments array, OR
+			// 2. Outstanding amount equals grand total (nothing was paid)
 			const hasNoPayments = !data.payments || data.payments.length === 0
 			const isFullyUnpaid = Math.abs(data.outstanding_amount - data.grand_total) < 0.01
-			isOriginalCreditSale.value =
-				originalPaidAmount.value < 0.01 && (hasNoPayments || isFullyUnpaid)
+			isOriginalCreditSale.value = hasNoPayments || (totalPaidFromPayments < 0.01 && isFullyUnpaid)
 
-			// Partially paid: some cash received and an amount still outstanding
+			// Detect if invoice was partially paid (has both paid amount and outstanding)
 			isPartiallyPaid.value = originalPaidAmount.value > 0 && originalOutstandingAmount.value > 0
 
 			// Load payment methods if not already loaded
@@ -977,24 +961,27 @@ const returnTotal = computed(() => returnNetTotal.value * invoiceGrossRatio.valu
 // consistently with the per-item amounts above it.
 const returnTaxTotal = computed(() => returnTotal.value - returnNetTotal.value)
 
-// Refund is the full return value, capped at the cash still held against the invoice;
-// only the part above that adjusts the outstanding balance.
-const returnSplit = computed(() => {
-	if (!originalInvoice.value) return { refund: 0, adjustment: 0 }
-	return computeReturnRefund({
-		returnTotal: returnTotal.value,
-		outstanding: originalOutstandingAmount.value,
-		totalReceived: originalPaidAmount.value,
-		refundableBalance: refundableBalance.value,
-	})
+// For partially paid invoices, calculate the proportional refundable amount
+const maxRefundableAmount = computed(() => {
+	if (!originalInvoice.value) return 0
+
+	// For fully paid invoices, refund up to return total
+	if (!isPartiallyPaid.value && !isOriginalCreditSale.value) {
+		return returnTotal.value
+	}
+
+	// For partially paid invoices, calculate proportional refund
+	// If return is 50% of grand total, refund 50% of paid amount
+	const grandTotal = Math.abs(originalInvoice.value.grand_total) || 1
+	const returnRatio = returnTotal.value / grandTotal
+	return Math.min(returnTotal.value, originalPaidAmount.value * returnRatio)
 })
 
-const maxRefundableAmount = computed(() => returnSplit.value.refund)
-
 // Amount that will be adjusted from outstanding (credit adjustment)
-const creditAdjustmentAmount = computed(() =>
-	isPartiallyPaid.value ? returnSplit.value.adjustment : 0
-)
+const creditAdjustmentAmount = computed(() => {
+	if (!isPartiallyPaid.value) return 0
+	return Math.max(0, returnTotal.value - maxRefundableAmount.value)
+})
 
 // Pre-rounding refund target — the full return value, or the refundable portion when the
 // original invoice was only partially paid.
@@ -1080,16 +1067,6 @@ const filteredInvoiceList = computed(() => {
 			invoice.customer_name?.toLowerCase().includes(filter) ||
 			invoice.items_search?.toLowerCase().includes(filter),
 	)
-})
-
-// Every typed word must appear in the item name or item code, in any order.
-const filteredReturnItems = computed(() => {
-	const words = returnItemFilter.value.toLowerCase().split(/\s+/).filter(Boolean)
-	if (!words.length) return returnItems.value
-	return returnItems.value.filter((item) => {
-		const text = `${item.item_name || ""} ${item.item_code || ""}`.toLowerCase()
-		return words.every((word) => text.includes(word))
-	})
 })
 
 // Auto-populate the single payment row with the refund target. Watching refundTarget means
@@ -1259,7 +1236,6 @@ function closeReturnModal() {
 	// Reset return items when closing
 	originalInvoice.value = null
 	returnItems.value = []
-	returnItemFilter.value = ""
 	returnReason.value = ""
 	refundPayments.value = []
 	submitError.value = ""
@@ -1269,16 +1245,15 @@ function closeReturnModal() {
 	originalOutstandingAmount.value = 0
 }
 
-// Select All / Clear All act on the items currently shown, so a search narrows them.
 function selectAllItems() {
-	filteredReturnItems.value.forEach((item) => {
+	returnItems.value.forEach((item) => {
 		item.selected = true
 		item.return_qty = item.quantity // Set to full quantity
 	})
 }
 
 function deselectAllItems() {
-	filteredReturnItems.value.forEach((item) => {
+	returnItems.value.forEach((item) => {
 		item.selected = false
 	})
 }
@@ -1294,10 +1269,8 @@ function handleKeyboardShortcuts(e) {
 	// Only handle shortcuts when return modal is visible
 	if (!returnModal.visible) return
 
-	// Ctrl+A or Cmd+A: Select all items (inside a text box it keeps selecting the text)
+	// Ctrl+A or Cmd+A: Select all items
 	if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
-		const tag = e.target?.tagName
-		if (tag === 'INPUT' || tag === 'TEXTAREA') return
 		e.preventDefault()
 		selectAllItems()
 	}
@@ -1360,7 +1333,6 @@ async function handleCreateReturn() {
 function resetForm() {
 	originalInvoice.value = null
 	returnItems.value = []
-	returnItemFilter.value = ""
 	returnReason.value = ""
 	refundPayments.value = []
 	invoiceList.value = []

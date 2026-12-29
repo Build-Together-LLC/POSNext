@@ -219,14 +219,9 @@ def _sanitise(
         "rate": rate,
         "reason": entry.get("reason") or ("Out of Stock" if not available else "Insufficient Stock"),
         "source": entry.get("source") or "Manual",
-        "cart_session_id": entry.get("cart_session_id") or cart_session_id,
-        "idempotency_key": entry.get("idempotency_key")
-        or make_idempotency_key(
-            entry.get("cart_session_id") or cart_session_id,
-            item_code,
-            uom,
-            warehouse,
-            entry.get("batch_no"),
+        "cart_session_id": cart_session_id,
+        "idempotency_key": make_idempotency_key(
+            cart_session_id, item_code, uom, warehouse, entry.get("batch_no")
         ),
     }
 
@@ -257,10 +252,7 @@ def _merge_into(doc, row):
     # settled against a submitted invoice keeps that figure.
     if not doc.sales_invoice:
         doc.sold_qty = flt(row.get("sold_qty"))
-    if flt(row.get("rate")) > 0:
-        doc.rate = flt(row.get("rate"))
-    elif not flt(doc.rate):
-        doc.rate = flt(row.get("rate"))
+    doc.rate = flt(doc.rate) or flt(row["rate"])
     doc.customer = doc.customer or row.get("customer")
     doc.pos_opening_shift = doc.pos_opening_shift or row.get("pos_opening_shift")
 

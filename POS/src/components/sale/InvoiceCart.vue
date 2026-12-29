@@ -63,31 +63,7 @@
 -->
 <template>
 	<div class="flex flex-col h-full bg-white">
-		<!-- Editing Draft Banner -->
-		<div
-			v-if="currentDraftId"
-			class="flex items-center justify-between px-3 py-2 bg-purple-50 border-b border-purple-200 text-xs shrink-0"
-		>
-			<div class="flex items-center gap-1.5 min-w-0 text-purple-900 font-medium truncate">
-				<svg class="w-4 h-4 text-purple-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
-				</svg>
-				<span class="truncate">{{ __('Editing Draft: {0}', [currentDraftId]) }}</span>
-			</div>
-			<button
-				type="button"
-				@click="$emit('close-draft')"
-				class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-purple-700 hover:text-red-700 bg-white hover:bg-red-50 border border-purple-200 hover:border-red-300 rounded shadow-sm transition-colors shrink-0"
-				:title="__('Close this draft and release edit lock')"
-			>
-				<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-				</svg>
-				<span>{{ __('Close Draft') }}</span>
-			</button>
-		</div>
-
-		<!-- Header with Customer -->
+                <!-- Header with Customer -->
                 <div class="px-2.5 py-2 border-b border-gray-200 bg-gray-50">
                         <!-- Inline Customer Search/Selection -->
                         <div ref="customerSearchContainer" class="relative">
@@ -572,8 +548,8 @@
 						<div class="flex-1 min-w-0 flex flex-col justify-center">
 							<!-- Header: Item Name, Badges & Delete -->
 							<div class="flex items-start justify-between gap-0.5 mb-0.5">
-								<div class="flex items-start gap-1.5 flex-1 min-w-0 flex-wrap">
-									<h4 class="text-xs sm:text-sm font-extrabold text-gray-900 break-words leading-tight">
+								<div class="flex items-center gap-1.5 flex-1 min-w-0">
+									<h4 class="text-xs sm:text-sm font-extrabold text-gray-900 truncate leading-tight">
 										<span v-if="item.item_code">{{ item.item_code }} : </span>{{ item.item_name }}
 									</h4>
 									<!-- Free Item Badge -->
@@ -1088,10 +1064,6 @@ const props = defineProps({
 		type: Boolean,
 		default: false,
 	},
-	currentDraftId: {
-		type: String,
-		default: null,
-	},
 })
 
 /**
@@ -1101,7 +1073,6 @@ const props = defineProps({
  * Events emitted to parent component for cart operations
  */
 const emit = defineEmits([
-	"close-draft",        // () - Close currently loaded draft and release lock
 	"update-quantity",    // (lineRef, newQty, uom?) - Update line quantity
 	"remove-item",        // (lineRef, uom?) - Remove line from cart
 	"select-customer",    // (customer) - Select/change customer
@@ -1885,11 +1856,7 @@ function getItemDisplayQty(item) {
 function clearItemOrderLoss(item) {
 	item.ordered_qty = null
 	orderLossStore.removeShortfall(item)
-	if (item.quantity <= 0) {
-		emit("remove-item", lineRef(item), item.uom)
-	} else {
-		emit("update-quantity", lineRef(item), item.quantity, item.uom)
-	}
+	emit("update-quantity", lineRef(item), item.quantity, item.uom)
 }
 
 function batchLimit(item) {
@@ -2029,7 +1996,7 @@ function getItemOrderLoss(item) {
 		sold,
 		demanded,
 		lost,
-		text: `${formatQtyNumber(sold)}/${formatQtyNumber(demanded)} - ${formatQtyNumber(lost)}`,
+		text: `${formatQtyNumber(sold)}/${formatQtyNumber(demanded)}  - ${formatQtyNumber(lost)}`,
 		title: __("{0} sold, {1} loss, {2} ordered", [
 			formatQtyNumber(sold),
 			formatQtyNumber(lost),

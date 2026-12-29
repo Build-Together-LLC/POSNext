@@ -68,8 +68,6 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		allow_multiple_batches_per_item: 0,
 		// Sales Persons
 		enable_sales_persons: "Disabled",
-		// Reports
-		enable_reports_in_posnext: 0,
 	})
 
 	const isLoading = ref(false)
@@ -236,11 +234,6 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 	)
 	const isMultipleSalesPersons = computed(() =>
 		settings.value.enable_sales_persons === "Multiple"
-	)
-
-	// Computed - Reports
-	const enableReportsInPosNext = computed(() =>
-		Boolean(settings.value.enable_reports_in_posnext),
 	)
 
 	// Resource
@@ -528,9 +521,6 @@ export const usePOSSettingsStore = defineStore("posSettings", () => {
 		salesPersonsMode,
 		isSingleSalesPerson,
 		isMultipleSalesPersons,
-
-		// Computed - Reports
-		enableReportsInPosNext,
 
 		// Actions
 		loadSettings,
