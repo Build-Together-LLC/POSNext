@@ -23,108 +23,130 @@ LOCK_TTL = 60
 KEY_PREFIX = "posnext_edit_lock"
 
 
-def _key(doctype: str, name: str) -> str:
-	return f"{KEY_PREFIX}:{doctype}:{name}"
+def _key(doctype: str, name: str) -> bytes:
+	return frappe.cache.make_key(f"{KEY_PREFIX}:{doctype}:{name}")
 
 
-# Read and write straight through the Redis client rather than frappe.cache().get_value(), which
-# consults a request-local dict first. That local copy carries no expiry, so a lapsed claim could
-# still read as held — exactly the "stays locked forever" case this is meant to avoid.
+def _set_invoice_lock_field(name: str, locked: bool) -> None:
+	"""Mirror the claim for Desk users. Redis remains the source of truth."""
+	if frappe.db.has_column("Sales Invoice", "posa_is_locked"):
+		frappe.db.set_value("Sales Invoice", name, "posa_is_locked", int(locked), update_modified=False)
+
+
 def _holder(doctype: str, name: str) -> dict | None:
 	try:
-		raw = frappe.cache().get(_key(doctype, name))
+		raw = frappe.cache.get(_key(doctype, name))
+		return json.loads(raw) if raw else None
 	except Exception:
-		# Cache unreachable. Report "nobody holds it" so billing keeps working; the guard below
-		# fails open by design rather than blocking every sale on a Redis blip.
-		return None
-
-	if not raw:
-		return None
-
-	try:
-		return json.loads(raw)
-	except (TypeError, ValueError):
+		# Draft listing is still available during a cache outage.
 		return None
 
 
-def _store(doctype: str, name: str, user: str) -> bool:
-	try:
-		frappe.cache().set(
-			_key(doctype, name),
-			json.dumps({"user": user, "full_name": get_fullname(user)}),
-			ex=LOCK_TTL,
-		)
-		return True
-	except Exception:
-		return False
-
-
-def _locked_message(name: str, holder: dict) -> str:
-	return _("{0} is being edited by {1} right now. Please try again in a moment.").format(
-		name, holder.get("full_name") or holder.get("user")
+def _claim(doctype: str, name: str) -> dict | None:
+	"""Set or renew the claim atomically. Return the other holder if it is taken."""
+	user = frappe.session.user
+	owner = json.dumps({"user": user, "full_name": get_fullname(user)})
+	other = frappe.cache.eval(
+		"""
+		local current = redis.call('GET', KEYS[1])
+		if current and cjson.decode(current).user ~= ARGV[1] then
+			return current
+		end
+		redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+		return false
+		""",
+		1, _key(doctype, name), user, owner, LOCK_TTL,
 	)
+	return json.loads(other) if other else None
 
 
-# Refuse a write while someone else holds the document, and take (or renew) the claim otherwise.
-#
-# Called from the write endpoints, so the first cashier to touch a document holds it for as long as
-# they keep working on it and a second is turned away with a clear message. Every response carries
-# an explicit "ok", so a caller can never read a failure as a successful claim.
+def _locked_message(holder: dict) -> str:
+	holder_name = holder.get("full_name") or holder.get("user") or _("another user")
+	return _("This draft is currently being edited by {0}. Please try again later.").format(holder_name)
+
+
 def guard(doctype: str, name: str) -> None:
-	if not (doctype and name):
-		return
-
-	holder = _holder(doctype, name)
-	if holder and holder.get("user") != frappe.session.user:
-		frappe.throw(_locked_message(name, holder), title=_("Document Locked"))
-
-	_store(doctype, name, frappe.session.user)
+	"""Refuse a write while another user holds the invoice."""
+	holder = _claim(doctype, name)
+	if holder:
+		frappe.throw(_locked_message(holder), title=_("Draft Locked"))
 
 
-@frappe.whitelist()
+def _can_claim(doctype: str, name: str) -> bool:
+	if doctype == "Sales Invoice" and frappe.db.exists(
+		doctype, {"name": name, "is_pos": 1, "docstatus": 0}
+	):
+		from pos_next.api.invoices import _get_pos_draft_doc
+
+		_get_pos_draft_doc(name)
+		return True
+
+	return frappe.has_permission(doctype, "read", doc=name)
+
+
+@frappe.whitelist(methods=["POST"])
 def claim(doctype: str, name: str) -> dict:
-	"""Take or renew the lock on a document, or report who is holding it.
-
-	Renewing rather than refusing when the holder is the current user keeps a reload, or a second
-	tab, from locking a user out of their own document.
-	"""
+	"""Take or renew a claim for an invoice the caller can open."""
 	if not (doctype and name):
 		return {"ok": False, "locked": False, "reason": "missing-arguments"}
 
-	if not frappe.has_permission(doctype, "read", doc=name):
+	if not _can_claim(doctype, name):
 		return {"ok": False, "locked": False, "reason": "no-permission"}
 
-	me = frappe.session.user
-	holder = _holder(doctype, name)
-
-	if holder and holder.get("user") != me:
+	holder = _claim(doctype, name)
+	if holder:
 		return {
 			"ok": True,
 			"locked": True,
 			"user": holder.get("user"),
 			"full_name": holder.get("full_name"),
-			"message": _locked_message(name, holder),
+			"message": _locked_message(holder),
 		}
 
-	if not _store(doctype, name, me):
-		# Nothing was written, so say so rather than report a lock that does not exist.
-		return {"ok": False, "locked": False, "reason": "cache-unavailable"}
+	if doctype == "Sales Invoice":
+		_set_invoice_lock_field(name, True)
 
-	return {"ok": True, "locked": False, "user": me}
+	return {"ok": True, "locked": False, "user": frappe.session.user}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def release(doctype: str, name: str) -> dict:
-	"""Give up the lock, but only if it is ours — never drop another user's claim."""
+	"""Give up the claim only if it is still held by the current user."""
 	if not (doctype and name):
 		return {"ok": False, "released": False, "reason": "missing-arguments"}
 
-	holder = _holder(doctype, name)
-	if holder and holder.get("user") == frappe.session.user:
-		try:
-			frappe.cache().delete(_key(doctype, name))
-		except Exception:
-			return {"ok": False, "released": False, "reason": "cache-unavailable"}
-		return {"ok": True, "released": True}
+	released = frappe.cache.eval(
+		"""
+		local current = redis.call('GET', KEYS[1])
+		if not current or cjson.decode(current).user ~= ARGV[1] then
+			return 0
+		end
+		return redis.call('DEL', KEYS[1])
+		""",
+		1, _key(doctype, name), frappe.session.user,
+	)
+	if released and doctype == "Sales Invoice":
+		_set_invoice_lock_field(name, False)
 
-	return {"ok": True, "released": False}
+	return {"ok": True, "released": bool(released)}
+
+
+@frappe.whitelist()
+def check_lock(doctype: str, name: str) -> dict:
+	"""Check the lock status of a document without claiming it."""
+	if not (doctype and name) or not _can_claim(doctype, name):
+		return {"ok": False, "locked": False}
+
+	holder = _holder(doctype, name)
+	if holder:
+		is_me = holder.get("user") == frappe.session.user
+		return {
+			"ok": True,
+			"locked": True,
+			"user": holder.get("user"),
+			"full_name": holder.get("full_name"),
+			"is_locked_by_me": is_me,
+			"message": _locked_message(holder),
+		}
+
+	return {"ok": True, "locked": False, "is_locked_by_me": False}
